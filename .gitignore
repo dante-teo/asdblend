@@ -4,3 +4,4 @@ dist/
 *.blend*
 __pycache__/
 .pnpm-store/
+asdblend-*.tar.gz

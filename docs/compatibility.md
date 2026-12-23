@@ -4,7 +4,7 @@ macOS arm64, Node 26.14.0, pnpm 11.28.13, Python 3.15.3 and Blender 5.3.1. Use P
 
 - pnpm test checks deterministic emission, syntax diagnostics, shared scope and identity, imports, scene scales, selectors, project copies, UVs, shape keys, curves, texture links, failed execution mapping and CLI behavior. The no-library test executes generated Python directly with Blender, then reads render pixels and reopens the saved scene.
 - pnpm bench compares twelve paired scripts in a single Blender process. See [measurements](benchmarks.md).
-- sh tests/install.sh packs the npm archive, installs into a temporary project, runs a sphere script outside the checkout and checks local Codex skill discovery and installation with skills 1.12.2. Registry access may be needed. No publication performed.
+- sh tests/install.sh builds the release archive, extracts it into a temporary directory, runs a sphere script outside the checkout and checks local Codex skill discovery and installation with skills 1.12.2. Registry access may be needed. No publication performed.
 
 ## Boundaries
 

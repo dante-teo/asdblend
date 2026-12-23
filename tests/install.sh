@@ -3,14 +3,16 @@ set -eu
 root=$PWD
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-pnpm pack --pack-destination "$d"
+pnpm archive
+version=$(node -p "require('./package.json').version")
+tar -xzf "asdblend-$version.tar.gz" -C "$d"
 cd "$d"
-echo '{"private":true}' >package.json
-pnpm add ./asdblend-*.tgz
-pnpm exec asdblend --version
-pnpm exec asdblend check "$root/examples/study.asdb"
-echo 'print(len(sphere().data.vertices))' > demo.asdb
-pnpm exec asdblend run demo.asdb --threads 1
+cli="$d/asdblend-$version/dist/cli.js"
+test "$("$cli" --version)" = "$version"
+"$cli" check "$root/examples/study.asdb"
+printf 'o=sphere()\npy { assert len(o.data.vertices) == 482 }\n' > demo.asdb
+"$cli" run demo.asdb --threads 1
+if [ "${1:-}" = "--archive-only" ]; then exit 0; fi
 pnpm dlx skills add "$root" --list
 pnpm dlx skills add "$root" --skill asdblend -a codex -y
 test -f .agents/skills/asdblend/SKILL.md

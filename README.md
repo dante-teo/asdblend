@@ -13,7 +13,22 @@ displace(o@cap,2cm,key:"Lift")
 assign(o,material(base:#ce6746))
 ```
 
-## First run
+## Install with Homebrew
+
+```sh
+brew install dante-teo/tap/asdblend
+asdblend --version
+asdblend doctor
+```
+
+Homebrew supplies Node and Python. Install Blender separately for execution. If Blender is outside your PATH, set `BLENDER` to its executable. On macOS the standard app path is `/Applications/Blender.app/Contents/MacOS/Blender`.
+
+```sh
+brew update
+brew upgrade dante-teo/tap/asdblend
+```
+
+## First run from source
 
 Clone the repository with `git clone https://github.com/dante-teo/asdblend.git` and run `cd asdblend`. Use Node 22+, pnpm and Python 3 to build and check a script. Blender is required to run it. See [tested versions](docs/compatibility.md). Only execute trusted sources and imports. They have the same access as Blender Python.
 
@@ -49,14 +64,7 @@ blender -b --factory-startup -t 1 --python-exit-code 1 -P study.py
 
 **Output safety.** Use fresh paths for `-o`, `--keep`, `--output` and images. The CLI saves a project copy only when given `--output`. Scripts can also write their own files. See [render behavior](docs/api.md#render-destinations) and [diagnostics](docs/compatibility.md#troubleshooting).
 
-## Installation
-
-The npm package is unpublished. To use the compiler outside the checkout, run `pnpm pack` in the checkout and then run these commands in your target project.
-
-```sh
-pnpm add /absolute/path/to/asdblend-0.1.0.tgz
-pnpm exec asdblend --help
-```
+## Agent Skill
 
 Install the optional [Agent Skill](skills/asdblend/SKILL.md) separately from GitHub in the project where you want to use it.
 
@@ -64,13 +72,13 @@ Install the optional [Agent Skill](skills/asdblend/SKILL.md) separately from Git
 pnpm dlx skills add dante-teo/asdblend --skill asdblend -a codex
 ```
 
-Alternatively use `npx skills add dante-teo/asdblend --skill asdblend -a codex`. The skill provides instructions for agents. It does not install Blender or the compiler. Run `sh tests/install.sh` from the checkout to verify both local installations in a temporary project.
+Alternatively use `npx skills add dante-teo/asdblend --skill asdblend -a codex`. The skill provides instructions for agents. It does not install Blender or the compiler. Run `sh tests/install.sh` from the checkout to verify the standalone archive and local skill installation in a temporary project.
 
 ## Measured authoring cost
 
 Across [12 paired examples](docs/benchmarks.md), the sources used 201 tokens in asdblend and 591 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. The report separates one-time documentation and library costs from source tokens.
 
-[Language](docs/language.md) · [API](docs/api.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Tests and limits](docs/compatibility.md) · [npm releases](docs/releases.md)
+[Language](docs/language.md) · [API](docs/api.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Tests and limits](docs/compatibility.md) · [Homebrew releases](docs/releases.md)
 
 ## License
 

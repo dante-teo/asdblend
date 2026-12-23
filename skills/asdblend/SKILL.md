@@ -3,7 +3,7 @@ name: asdblend
 description: Author, inspect and run .asdb programs for Blender modeling, existing project edits and render comparisons. Use for agent-driven Blender Python workflows.
 ---
 
-Install from checkout with `pnpm install && pnpm build`, using dist/cli.js as asdblend, or install a packed tarball with pnpm add -g. Run `asdblend doctor` with BLENDER pointing to the executable and PYTHON to python3 if needed.
+Install with `brew install dante-teo/tap/asdblend`. Install Blender separately. Run `asdblend doctor` with BLENDER pointing to the executable and PYTHON to python3 if needed.
 
 Check `asdblend api` then `asdblend api NAME`. Never invent helpers. For missing operations implement or import directly in py { ... } and keep calling them in DSL. Only run trusted code.
 

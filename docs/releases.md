@@ -1,17 +1,10 @@
-# npm releases
+# Homebrew releases
 
-[GitHub Actions](https://github.com/dante-teo/asdblend/actions/workflows/npm.yml) tests pull requests and pushes to main without publishing. The verification job checks the Blender download against a pinned SHA-256, runs the integration suite, packs the CLI, runs an npm dry run and exercises the installed archive in a temporary project.
+[GitHub Actions](https://github.com/dante-teo/asdblend/actions/workflows/release.yml) verifies pushes to main, pull requests and manual runs. Only a matching version tag publishes a GitHub Release. The archive contains compiled JavaScript, Blender helpers, documentation, examples and the Agent Skill. The Node project is private to prevent registry publishing.
 
-## Publish a version
+1. Update the version in package.json. Run `pnpm test` and `sh tests/install.sh`. Merge the tested changes into main.
+2. Tag the commit with the exact version prefixed by v and push that tag. The workflow tests the archive outside the checkout using real Blender and publishes the tested archive with SHA256SUMS.
+3. After the release succeeds, run `gh workflow run asdblend.yml -R dante-teo/homebrew-tap -f version=0.1.0` with the new version. This separate promotion step lets the tap use its own GitHub token. No cross-repository secret is needed.
+4. Check the tap workflow, then run `brew update`, install or upgrade `dante-teo/tap/asdblend`, and run `brew test dante-teo/tap/asdblend` and `asdblend doctor`.
 
-1. Update the version in package.json on main. Run `pnpm test` and wait for the corresponding CI check to pass.
-2. Push a tag matching that version exactly, for example `v0.1.0` for version `0.1.0`. Alternatively run the npm workflow on main and enable **Publish the tested package from main to npm**. Use only one trigger per version.
-3. Check the publish job. It downloads the archive from the same run, publishes it publicly with provenance and checks the registry SHA-512 integrity against the archive. Confirm `pnpm view asdblend version` after publishing.
-
-If verification fails after upload, check the registry before retrying. Published versions cannot be reused. A manual run with the publish option unchecked only verifies the package.
-
-## Authentication
-
-For the initial release, use a short-lived npm granular write token that permits creating the package and bypasses interactive 2FA for publishing. Store it as the GitHub Actions repository secret `NPM_TOKEN`. Only the publish step receives it. Never commit a token or put one in a workflow input.
-
-After the first release, configure [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) on the package for GitHub Actions, owner `dante-teo`, repository `asdblend`, workflow filename `npm.yml`, no environment, with publish permission. Remove the repository secret and revoke the bootstrap token. The publish job has the OIDC permission needed for short-lived GitHub authentication.
+Use a new version for corrections. Do not replace a published archive referenced by a formula checksum.
