@@ -1,0 +1,192 @@
+import { getEncoding } from "js-tiktoken";
+import { compile, lex } from "../dist/compiler.js";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+const enc = getEncoding("o200k_base"),
+  tokens = (s) => enc.encode(s).length;
+const read = (f) => readFileSync(f, "utf8");
+const camera = `bpy.ops.object.camera_add(location=p)
+c=bpy.context.object
+c.rotation_euler=(-c.location).to_track_quat('-Z','Y').to_euler()
+s.camera=c`;
+const cases = [
+  [
+    "Scene",
+    "light((2,-2,3),800)",
+    'bpy.ops.object.light_add(type="POINT",location=(2,-2,3))\nbpy.context.object.data.energy=800',
+    '[(tuple(x.location),x.data.energy) for x in s.objects if x.type=="LIGHT"]',
+  ],
+  [
+    "Mesh",
+    "a=sphere(2,segments:16)",
+    "bpy.ops.mesh.primitive_uv_sphere_add(radius=2,segments=16)\na=bpy.context.object",
+    "[tuple(v.co) for v in a.data.vertices]",
+  ],
+  [
+    "Properties",
+    'o {\n name:"Test"\n location:(1,2,3)\n scale:(2,2,2)\n}',
+    'o.name="Test"\no.location=(1,2,3)\no.scale=(2,2,2)',
+    "(o.name,tuple(o.location),tuple(o.scale))",
+  ],
+  [
+    "Texture",
+    'm=material(base:tex("tile.png",srgb))\nassign(o,m)',
+    `m=bpy.data.materials.new("Surface")
+t=m.node_tree
+n=t.nodes.new("ShaderNodeTexImage")
+n.image=bpy.data.images.load("tile.png")
+t.links.new(n.outputs[0],t.nodes["Principled BSDF"].inputs[0])
+o.data.materials.append(m)`,
+    '[(n.image.colorspace_settings.name,n.outputs[0].is_linked) for n in o.data.materials[-1].node_tree.nodes if n.type=="TEX_IMAGE"]',
+  ],
+  [
+    "Region",
+    "displace(o@tip,2mm)",
+    `g=o.vertex_groups["tip"]
+n=[v.normal.copy() for v in o.data.vertices]
+for v in o.data.vertices:
+ for a in v.groups:
+  if a.group==g.index:v.co+=n[v.index]*(.002*a.weight)
+o.data.update()`,
+    "[tuple(v.co) for v in o.data.vertices]",
+  ],
+  [
+    "Shape",
+    'k=displace(o@tip,2mm,key:"Lift")',
+    `o.shape_key_add(name="Basis")
+k=o.shape_key_add(name="Lift")
+g=o.vertex_groups["tip"]
+for v in o.data.vertices:
+ for a in v.groups:
+  if a.group==g.index:k.data[v.index].co+=v.normal*(.002*a.weight)
+k.value=1`,
+    "(k.value,[tuple(v.co) for v in k.data])",
+  ],
+  [
+    "Curve",
+    "c=curve([(0,0,0),(1,0,1)])",
+    `d=bpy.data.curves.new("Path","CURVE")
+d.dimensions="3D"
+d.bevel_depth=.01
+a=d.splines.new("POLY")
+a.points.add(1)
+a.points[0].co=(0,0,0,1)
+a.points[1].co=(1,0,1,1)
+c=bpy.data.objects.new("Path",d)
+s.collection.objects.link(c)`,
+    "(c.data.bevel_depth,[tuple(p.co) for p in c.data.splines[0].points])",
+  ],
+  [
+    "Camera",
+    "c=camera(p)",
+    camera,
+    "(tuple(s.camera.location),tuple(c.rotation_euler),c.data.lens)",
+  ],
+  [
+    "Views",
+    `for i in range(2) {
+ c=camera(views[i])
+ render(out:paths[i],size:24,samples:1)
+}`,
+    `s.render.engine="CYCLES"
+s.cycles.samples=1
+s.render.resolution_x=s.render.resolution_y=24
+s.render.resolution_percentage=100
+for p,path in zip(views,paths):
+ ${camera.replaceAll("\n", "\n ")}
+ s.render.filepath=path
+ bpy.ops.render.render(write_still=True)`,
+    "[list(bpy.data.images.load(path).pixels[:]) for path in paths]",
+  ],
+  [
+    "Import",
+    "py { from local_ops import move }\nmove(o,1mm)",
+    "from local_ops import move\nmove(o,.001)",
+    "tuple(o.location)",
+  ],
+  [
+    "Inline",
+    "py {\n def move(o,n):\n    o.location.z+=n\n}\nmove(o,1mm)",
+    "def move(o,n):\n o.location.z+=n\nmove(o,.001)",
+    "tuple(o.location)",
+  ],
+  [
+    "Experiment",
+    `for r in [.5,.8,1] {
+ k=displace(o@tip,r*2mm,key:str(r))
+ k.value=0
+}`,
+    `o.shape_key_add(name="Basis")
+g=o.vertex_groups["tip"]
+for r in [.5,.8,1]:
+ k=o.shape_key_add(name=str(r),from_mix=False)
+ k.value=0
+ for v in o.data.vertices:
+  for a in v.groups:
+   if a.group==g.index:k.data[v.index].co+=v.normal*(r*.002*a.weight)`,
+    "[(k.value,tuple(k.data[0].co)) for k in o.data.shape_keys.key_blocks]",
+  ],
+];
+const data = cases.map(([name, src, py, probe]) => {
+  const start = performance.now(),
+    { code } = compile(src),
+    ms = performance.now() - start;
+  return { name, src, py, probe, code, ms };
+});
+const dir = mkdtempSync(tmpdir() + "/asdb-bench-");
+try {
+  writeFileSync(dir + "/cases.json", JSON.stringify(data));
+  writeFileSync(dir + "/local_ops.py", "def move(o,n): o.location.z+=n");
+  execFileSync(
+    "blender",
+    [
+      "-b",
+      "--factory-startup",
+      "-t",
+      "1",
+      "--python-exit-code",
+      "1",
+      "-P",
+      process.cwd() + "/bench/verify.py",
+    ],
+    { cwd: dir },
+  );
+  const times = JSON.parse(read(dir + "/results.json"));
+  const rows = data.map(({ name, src, py, code, ms }, i) => [
+    name,
+    tokens(py),
+    tokens(src),
+    py.length,
+    src.length,
+    Buffer.byteLength(code),
+    ms.toFixed(1),
+    ...times[i].map((t) => t.toFixed(3)),
+    lex(src).reduce(
+      (n, t) => n + (t.raw ? tokens(t.raw.map(([s]) => s).join("\n")) : 0),
+      0,
+    ),
+  ]);
+  const sum = (i) => rows.reduce((n, r) => n + r[i], 0);
+  const skill = tokens(read("skills/asdblend/SKILL.md")),
+    api = tokens(
+      execFileSync("dist/cli.js", ["api", "displace"], { encoding: "utf8" }),
+    );
+  writeFileSync(
+    "docs/benchmarks.md",
+    `# Local measurements
+
+Blender 5.3.1, one thread, Node ${process.version}, js-tiktoken o200k_base. ${sum(1)} Python vs ${sum(2)} asdblend source tokens (${((1 - sum(2) / sum(1)) * 100).toFixed(1)}% reduction across this mix). Both use the same fixture in bench/verify.py, including bpy, scene s, grouped Cube o, view positions and paths. See bench/run.mjs for paired sources. Each probe matched exactly, including decoded pixels of two 24px one-sample views. Other comparisons sample data properties, not full scene equality.
+
+Task | Py tokens | DSL tokens | Py chars | DSL chars | Generated bytes | Compile ms | Py ms | DSL ms | Inline Python tokens
+---|---:|---:|---:|---:|---:|---:|---:|---:|---:
+${rows.map((r) => r.join(" | ")).join("\n")}
+
+One pass, warm Blender process. Times include Python script compilation and helper definitions, exclude Blender startup, fixture reset and probes. Order and caches affect timings. No speed inference. ASCII sources. Inline tokens are dedented block bodies already included in DSL totals.
+
+Shared implementation cost is ${tokens(read("runtime.py"))} tokens of runtime, bundled in every mixed example, plus ${tokens(["compiler", "native", "cli"].map((n) => read("src/" + n + ".ts")).join("\n"))} tokens of TypeScript tooling. Python uses direct bpy without that library. Local imported module is identical and excluded on both sides. Cold Region authoring with SKILL.md (${skill}) and api displace (${api}) totals ${skill + api + rows[4][2]} tokens vs ${rows[4][1]} Python assuming bpy knowledge. Savings depend on reuse. Reproduce with pnpm bench.
+`,
+  );
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

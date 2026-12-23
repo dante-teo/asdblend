@@ -1,0 +1,33 @@
+py {
+    import bpy, os, tempfile, shutil
+    image = os.path.abspath("native.png")
+    path = os.path.abspath("native.blend")
+    for output in (image, path):
+        if os.path.lexists(output):
+            raise FileExistsError(output)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    s = bpy.context.scene
+    bpy.ops.mesh.primitive_uv_sphere_add()
+    ball = bpy.context.object
+    mat = bpy.data.materials.new("Copper")
+    mat.diffuse_color = (.7,.2,.06,1)
+    ball.data.materials.append(mat)
+    bpy.ops.object.camera_add(location=(0,0,5))
+    s.camera = bpy.context.object
+    bpy.ops.object.light_add(type="POINT", location=(-2,2,3))
+    bpy.context.object.data.energy = 650
+    s.render.engine = "CYCLES"
+    s.cycles.samples = 1
+    s.cycles.use_denoising = False
+    s.render.resolution_x = s.render.resolution_y = 48
+    s.render.resolution_percentage = 100
+    with tempfile.TemporaryDirectory() as folder:
+        s.render.filepath = os.path.join(folder, "render.png")
+        bpy.ops.render.render(write_still=True)
+        with open(s.render.filepath, "rb") as src, open(image, "xb") as dest:
+            shutil.copyfileobj(src, dest)
+    s.render.filepath = image
+    if os.path.lexists(path):
+        raise FileExistsError(path)
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+}

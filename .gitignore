@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.tgz
+*.blend*
+__pycache__/
+.pnpm-store/

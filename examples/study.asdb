@@ -1,0 +1,30 @@
+py {
+    import bpy
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    def cap(v):
+        return v.co.z > .65
+}
+o = sphere(1,segments:48)
+o {
+    name: "Study"
+    scale: (1,1,1.1)
+}
+region(o,"cap.L",cap)
+fn lift(mask,n) {
+    return displace(mask,n,key:"Lift",falloff:12cm)
+}
+k = lift(o@cap.L,8cm)
+m = material {
+    base: #ce6746
+    rough: .34
+}
+assign(o,m)
+rim = curve([(-1,0,-1.2),(0,0,-1.4),(1,0,-1.2)],radius:2cm)
+assign(rim,m)
+light((-2,-3,4),900)
+camera((0,-5,1))
+render {
+    samples: 1
+    size: 48
+    out: "study.png"
+}

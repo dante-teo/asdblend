@@ -1,0 +1,11 @@
+// Use with the default Blender Cube in object mode
+o = lookup("Cube")
+py {
+    def top(v):
+        return v.co.z > 0
+}
+region(o,"top",top)
+k = displace(o@top,2cm,key:"Lift")
+py {
+    assert k.value == 1 and len(o.data.shape_keys.key_blocks) == 2
+}

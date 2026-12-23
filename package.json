@@ -1,0 +1,31 @@
+{
+  "name": "asdblend",
+  "version": "0.1.0",
+  "description": "Compact Blender authoring language compiling to standalone Python",
+  "type": "module",
+  "bin": {
+    "asdblend": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "runtime.py",
+    "docs",
+    "skills",
+    "examples"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc && chmod +x dist/cli.js",
+    "prepack": "pnpm build",
+    "test": "pnpm build && node --test tests/*.mjs",
+    "bench": "pnpm build && node bench/run.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "js-tiktoken": "^1.0.21",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
+  }
+}
