@@ -2,6 +2,11 @@
   "name": "asdblend",
   "version": "0.1.0",
   "description": "Compact Blender authoring language compiling to standalone Python",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dante-teo/asdblend.git"
+  },
   "type": "module",
   "bin": {
     "asdblend": "dist/cli.js"
