@@ -70,7 +70,7 @@ Alternatively use `npx skills add dante-teo/asdblend --skill asdblend -a codex`.
 
 Across [12 paired examples](docs/benchmarks.md), the sources used 201 tokens in asdblend and 591 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. The report separates one-time documentation and library costs from source tokens.
 
-[Language](docs/language.md) · [API](docs/api.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Tests and limits](docs/compatibility.md)
+[Language](docs/language.md) · [API](docs/api.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Tests and limits](docs/compatibility.md) · [npm releases](docs/releases.md)
 
 ## License
 
