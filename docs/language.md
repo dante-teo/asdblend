@@ -72,3 +72,28 @@ py {
 o = sphere()
 o.rotation_euler[2] = angle
 ```
+
+## Components
+
+Use components when a file builds separate parts of the same scene. Keep imports, constants and shared functions above all the blocks. Each block becomes a function with its own local variables. Parentheses list dependency names. Use `lookup` for actual objects.
+
+```text
+component head {
+    skull=ellipsoid((.8,.75,1),name:"Skull")
+}
+component hair(head) {
+    scalp=near(lookup("Skull"),(0,0,1),.8)
+    locks=groom(scatter(scalp,80,seed:4),length:.18)
+}
+component stage {
+    light((-2,-3,4),type:"AREA",size:2)
+}
+```
+
+Run the file once in a [session](live.md), change only the hair length and exec it again. The report lists hair in `built` and head and stage in `kept`. Changing the skull rebuilds hair too. The same ownership information travels in saved projects, so `run --input previous.blend --output next.blend` also reuses unchanged data. Standalone compilation embeds the builder code. Component files require the runtime.
+
+- Every block creates its own new local objects or data. Use unique object names. Keep the shared setup safe to repeat. It executes on every invocation, even if no block changes. A shared code change invalidates all blocks in the file.
+- Declare every build dependency, including indirect reads such as sampling another mesh. Forward references work. Cycles, missing inputs, nested blocks and duplicate names fail compilation. Imported module contents, external files and manual edits are outside the source fingerprint. Use `exec file.asdb --component hair` to force that block, rebuild stale prerequisites and refresh affected consumers. Unrelated blocks keep their current versions even if their source changed. Unrelated blocks never built appear in `skipped`. Run without the flag to synchronize the full graph.
+- Prefer one complete graph per scene. Names are scene-wide. Omitting a block does not delete it. Include its declared consumers when rebuilding. Existing unmanaged consumers such as a parented object, shared mesh or Boolean target can prevent replacement. Duplicate ownership labels also prevent removal.
+- The runtime tracks newly created local objects, meshes, curves, materials, cameras, lights, armatures, metaballs, lattices, grease pencils, hair curves, point clouds, node groups and actions. It cannot infer arbitrary Python effects or reverse edits to pre-existing objects, world settings, collections, external images and files. Keep destructive resets and file loading out of builders. Use a small separate edit script to change existing properties.
+- Live rebuilds make a temporary recovery copy before replacing component data. A failed builder reopens that copy. Use `--atomic` to include shared setup in the recovery boundary. If you need a durable copy, use `session save`.

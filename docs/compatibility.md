@@ -4,14 +4,21 @@ macOS arm64, Node 26.14.0, pnpm 11.28.13, Python 3.15.3 and Blender 5.3.1. Use P
 
 - pnpm test checks deterministic emission, syntax diagnostics, shared scope and identity, imports, scene scales, selectors, project copies, UVs, shape keys, curves, texture links, failed execution mapping and CLI behavior. The no-library test executes generated Python directly with Blender, then reads render pixels and reopens the saved scene.
 - pnpm bench compares twenty paired scripts in a single Blender process. See [measurements](benchmarks.md).
-- sh tests/install.sh builds the release archive, extracts it into a temporary directory, runs a sphere script outside the checkout and checks local Codex skill discovery and installation using `pnpm dlx skills`. Registry access may be needed. No publication performed.
+- pnpm bench:workflow runs the [five-edit comparison](workflow-benchmark.md) using the v0.2.1 Git tag or ASDBLEND_BASELINE. It writes docs/workflow-benchmark.md only after all checks pass. Use [live agent trials](agent-benchmark.md) to include model usage.
+- sh tests/install.sh builds the release archive, extracts it into a temporary directory, runs a sphere script and the component portrait with a live preview outside the checkout and checks local Codex skill discovery and installation using `pnpm dlx skills`. Registry access may be needed. No publication performed.
 
 ## Boundaries
 
-- Use object mode. Creation operators affect selection and active object. Work on single-user mesh data and relative keys. No rig-aware correction, topology transfer, anatomical inference, grooming system or automatic texture arithmetic. Use py for these operations. No visual quality guarantee.
+- Use object mode. Creation operators affect selection and active object. Work on single-user mesh data and relative keys. The strand helpers create editable curve splines. Use py for dynamic hair simulation, rig-aware correction, topology transfer, anatomical inference or custom texture algorithms. No visual quality guarantee.
 - A mixed file embeds the full library. Tokenization starts a Python process per py block and sends the remaining source, so large numbers of blocks can be slow. Factory startup can omit user add-ons. Direct execution honors your Blender settings.
 - Helper names can be shadowed. Configuration schemas are Python signatures. Invalid properties, missing files, API version differences and unknown names may only fail in Blender. Use --keep and inspect tracebacks.
 - CLI project outputs and save require new paths. Render requires a fresh PNG path unless explicitly called with overwrite:True. Trusted Python can modify files or scene state without these checks. Keep backups.
+
+## Live workflow coverage
+
+See [sessions and review](live.md) for lifetime and output limits. Tests use real background Blender processes to check the session PID, serialized writes, isolated script variables, error mapping, explicit checkpoints and automatic rollback, read-only input files, fresh outputs, component ownership and dependencies, camera fits, point and region picking, settings restoration, matching camera comparisons and image pixels. The [animation example](live.md#check-an-animated-property) demonstrates the unkeyed edit regression check. Tests also cover failed frame queries, camera markers that conflict with a requested view, restoration of camera bindings and comparisons against a checkpoint after rollback.
+
+The script runner retains standalone Python support. Live commands additionally require the packaged worker and local temporary storage. Geometry batching and review use NumPy bundled with Blender.
 
 ## Output and cancellation
 
@@ -48,12 +55,13 @@ The CLI forwards the signal to Blender and sends SIGKILL if Blender is still run
 
 ## Reproduce the verification
 
-Run these commands in order from the checkout after installing dependencies. The integration tests use `python3` and `blender` on PATH. They run sequentially with one Blender render thread. The benchmark rewrites [benchmarks.md](benchmarks.md) with local measurements. The installer normally builds a versioned archive in the project root. Use a fresh directory as shown to preserve an existing archive.
+Run these commands in order from the checkout after installing dependencies. The integration tests use `python3` and `blender` on PATH. They run sequentially with one Blender render thread. The two benchmarks rewrite [benchmarks.md](benchmarks.md) and [workflow-benchmark.md](workflow-benchmark.md) with local measurements. Run them in a separate checkout if you need to preserve earlier timings. The installer normally builds a versioned archive in the project root. Use a fresh directory as shown to preserve an existing archive.
 
 ```sh
 pnpm test
 pnpm bench
+pnpm bench:workflow
 ASDBLEND_ARCHIVE_DIR="$(mktemp -d)" sh tests/install.sh
 ```
 
-The Blender 5.3.1 run passed all fifteen tests and all twenty paired benchmark probes. Boundary tests check filled curves with nonzero input Z, fractional key removal, interpolation on nearby replacement keys and frame limits before any images are written. Regression tests cover live stdout and stderr delivery before exit, cancellation and closed pipes, camera action diagnostics and source mapping in both output modes, saved project inspection, scoped key edits, bounds and camera projection, material isolation, selected frames, selector precedence, embedded Python diagnostics, invalid key names without mesh changes, and image collisions including symlinks. The packaging check found and installed one Codex skill and ran the packed CLI outside the checkout.
+The Blender 5.3.1 run passed all 28 tests and 20 paired benchmark probes. Boundary tests check filled curves with nonzero input Z, fractional key removal, interpolation on nearby replacement keys and frame limits before any images are written. Regression tests cover live stdout and stderr delivery before exit, cancellation and closed pipes, camera action diagnostics and source mapping in both output modes, saved project inspection, scoped key edits, bounds and camera projection, material isolation, selected frames, selector precedence, embedded Python diagnostics, invalid key names without mesh changes, and image collisions including symlinks. The packaging check found and installed one Codex skill and ran the packed CLI outside the checkout.

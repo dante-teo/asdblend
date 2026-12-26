@@ -281,7 +281,7 @@ ${rows.map((r) => r.join(" | ")).join("\n")}
 
 One pass, warm Blender process. Times include Python script compilation and helper definitions, exclude Blender startup, fixture reset and probes. Order and caches affect timings. No speed inference. ASCII sources. Inline tokens are dedented block bodies already included in DSL totals.
 
-Shared implementation cost is ${tokens(read("runtime.py"))} tokens of runtime, bundled in every mixed example, plus ${tokens(["compiler", "native", "cli"].map((n) => read("src/" + n + ".ts")).join("\n"))} tokens of TypeScript tooling. Python uses direct bpy without that library. Local imported module is identical and excluded on both sides. Cold Region authoring with SKILL.md (${skill}) and api displace (${api}) totals ${skill + api + rows[4][2]} tokens vs ${rows[4][1]} Python assuming bpy knowledge. Savings depend on reuse. Reproduce with pnpm bench.
+Shared implementation cost is ${tokens(read("runtime.py"))} tokens of runtime, bundled in every mixed example, plus ${tokens(["compiler", "native", "cli", "session"].map((n) => read("src/" + n + ".ts")).join("\n"))} tokens of TypeScript tooling. The optional session, review and inspection code is excluded from standalone scripts. See the [five-edit workflow](workflow-benchmark.md) for repeated edits. Python uses direct bpy without that library. Local imported module is identical and excluded on both sides. Cold Region authoring with SKILL.md (${skill}) and api displace (${api}) totals ${skill + api + rows[4][2]} tokens vs ${rows[4][1]} Python assuming bpy knowledge. Savings depend on reuse. Reproduce with pnpm bench.
 `,
   );
 } finally {

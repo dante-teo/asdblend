@@ -1,0 +1,41 @@
+// A small clay bust. Start from Blender's factory scene.
+// Each component builds new objects. The shared setup runs on every exec.
+py { import bpy }
+lookup("Cube").hide_render=True
+lookup("Light").hide_render=True
+
+component face {
+    head=smooth(ellipsoid((.78,.72,.94),name:"Face"))
+    cheek=near(head,(0,-.65,-.12),(.64,.3,.36))
+    inflate(cheek,3cm,key:"Smile")
+    paint(cheek,"Warmth",#d36b50,base:#edb789)
+    assign(head,procedural(attribute:"Warmth",bump:.4mm,scale:110,rough:.6))
+    dark=material(#362130,rough:.23)
+    for side in [-1,1] {
+        eye=smooth(ellipsoid((.064,.052,.091),(.27*side,-.681,.03),name:"Eye"))
+        assign(eye,dark)
+    }
+    smile=curve([(-.14,-.71,-.19),(-.07,-.72,-.225),(0,-.72,-.235),(.07,-.72,-.225),(.14,-.71,-.19)],radius:.014)
+    assign(smile,dark)
+}
+component hair(face) {
+    cap=near(lookup("Face"),(0,.34,.83),(1.08,1.07,.89),falloff:"constant")
+    roots=scatter(cap,1200,seed:11)
+    locks=groom(roots,length:.17,radius:.042,taper:.87,variation:.36,seed:17,name:"Hair")
+    assign(locks,procedural(#402033,#804238,scale:5))
+}
+component pedestal {
+    bust=smooth(loft([(-1.63,.96,.59),(-1.31,.92,.55),(-1.04,.44,.35),(-.72,.3,.28)],resolution:48,name:"Bust"))
+    bevel(bust,4cm)
+    assign(bust,material(#299e99,rough:.44))
+}
+component studio {
+    front=camera((0,-5,.2),(0,0,-.25),lens:55)
+    front.name="Front"
+    side=camera((3.6,-3.6,.2),(0,0,-.25),lens:55)
+    side.name="ThreeQuarter"
+    light((-2,-3,4),420,type:"AREA",size:3,target:(0,0,0))
+    light((3,-2,1),160,type:"AREA",size:2,target:(0,0,0))
+    light((1,2,2),280,type:"AREA",size:2,target:(0,0,0))
+    bpy.context.scene.camera=front
+}

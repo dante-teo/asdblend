@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { native } from "./native.js";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -161,7 +162,53 @@ function join(p: string[]) {
     )
     .join("");
 }
-export function compile(source: string, library = true) {
+// A component declares inputs by name. The runtime owns the corresponding
+// Blender IDs, while the compiler only orders functions and fingerprints code.
+function component(node: Statement) {
+  return (
+    node.body &&
+    node.head[0].v === "component" &&
+    id.test(node.head[1]?.v ?? "")
+  );
+}
+function componentOrder(nodes: Statement[]) {
+  const definitions = new Map<string, { node: Statement; deps: string[] }>();
+  for (const node of nodes) {
+    const [t, name, ...rest] = node.head;
+    if (!component(node)) fail(t, "place shared code before component blocks");
+    if (definitions.has(name.v)) fail(name, "duplicate component " + name.v);
+    if (!node.body!.length) fail(t, "empty component");
+    const args = rest.slice(1, -1);
+    if (
+      rest.length &&
+      (rest[0].v !== "(" ||
+        rest.at(-1)?.v !== ")" ||
+        (args.length && args.length % 2 === 0) ||
+        args.some((x, i) => (i % 2 ? x.v !== "," : !id.test(x.v))))
+    )
+      fail(t, "expected component name or component name(input,...)");
+    const deps = args.filter((_, i) => i % 2 === 0).map((x) => x.v);
+    if (new Set(deps).size !== deps.length)
+      fail(t, "duplicate component input");
+    definitions.set(name.v, { node, deps });
+  }
+  const ordered = new Set<string>(),
+    pending = new Set<string>();
+  function visit(name: string, from: Token) {
+    if (ordered.has(name)) return;
+    const entry = definitions.get(name);
+    if (!entry) fail(from, "unknown component " + name);
+    if (pending.has(name)) fail(from, "component cycle at " + name);
+    pending.add(name);
+    for (const input of entry.deps) visit(input, entry.node.head[0]);
+    pending.delete(name);
+    ordered.add(name);
+  }
+  for (const [name, entry] of definitions) visit(name, entry.node.head[0]);
+  return [...ordered].map((name) => ({ name, ...definitions.get(name)! }));
+}
+
+export function compile(source: string, library = true, preload = false) {
   const tree = parse(lex(source)),
     lines: string[] = [],
     map: number[] = [];
@@ -170,9 +217,11 @@ export function compile(source: string, library = true) {
     map.push(l);
   }
   function walk(nodes: Statement[], pad = "", fn = false) {
-    for (const { head: h, body } of nodes) {
+    for (const node of nodes) {
+      const { head: h, body } = node;
       const t = h[0],
         k = t.v;
+      if (component(node)) fail(t, "components must be top-level");
       if (t.raw) {
         t.raw.forEach(([s, keep], i) =>
           emit(keep || !s ? s : pad + s, t.line + i),
@@ -252,16 +301,20 @@ export function compile(source: string, library = true) {
       }
     }
   }
+  const usesRuntime = library && tree.some((n) => !n.head[0].raw);
+  const index = tree.findIndex(component);
+  const components = index < 0 ? [] : componentOrder(tree.splice(index));
+  if (components.length && !library)
+    fail(components[0].node.head[0], "components require the runtime");
   // Keep module docstrings and future imports before helper definitions.
   if (
-    library &&
-    tree.some((n) => !n.head[0].raw) &&
+    usesRuntime &&
     tree[0]?.head[0].raw?.some(([s]) =>
       s.trim().startsWith("from __future__ import"),
     )
   )
     walk(tree.splice(0, 1));
-  if (library && tree.some((n) => !n.head[0].raw)) {
+  if (usesRuntime && !preload) {
     const runtime = readFileSync(
       new URL("../runtime.py", import.meta.url),
       "utf8",
@@ -269,6 +322,26 @@ export function compile(source: string, library = true) {
     for (const l of runtime.split("\n")) emit(l, 0);
   }
   walk(tree);
+  if (components.length) {
+    const prelude = lines.filter((_, i) => map[i]).join("\n");
+    const entries = [];
+    for (const { name, node, deps } of components) {
+      const start = lines.length;
+      const fn = "__asdb_build_" + name;
+      emit("def " + fn + "():", node.head[0].line);
+      walk(node.body!, "    ");
+      const digest = createHash("sha256")
+        .update(JSON.stringify([prelude, deps, lines.slice(start)]))
+        .digest("hex");
+      entries.push(`("${name}",${JSON.stringify(deps)},"${digest}",${fn})`);
+    }
+    emit(
+      "__asdb_result__ = _rebuild([" +
+        entries.join(",") +
+        '], globals().get("__asdb_options__", {}))',
+      components[0].node.head[0].line,
+    );
+  }
   const code = lines.join("\n") + "\n";
   const r = spawnSync(
     process.env.PYTHON || "python3",
@@ -291,5 +364,5 @@ except SyntaxError as e: print(e.lineno,e.offset,e.msg);sys.exit(1)`,
         (msg.join(" ") || r.error || r.stderr),
     );
   }
-  return { code, map };
+  return { code, map, usesRuntime, components: components.map((c) => c.name) };
 }

@@ -1,0 +1,211 @@
+// A private inbox per working directory and session. Blender consumes one
+// request at a time on its main thread. No network listener or shell.
+import { createHash, randomUUID } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+
+const worker = fileURLToPath(new URL("../worker.py", import.meta.url));
+type Reply = {
+  stopped?: boolean;
+  data?: Record<string, unknown>;
+  error?: string;
+  stdout?: string;
+  stderr?: string;
+};
+export type Options = Record<string, string | boolean | undefined>;
+function folder(name: string) {
+  if (!/^[\w-]{1,64}$/.test(name)) throw Error("Invalid session name");
+  const key = createHash("sha256")
+    .update(realpathSync("."))
+    .digest("hex")
+    .slice(0, 20);
+  // Use the physical path for Blender relative remapping, including macOS /var.
+  return join(
+    realpathSync(tmpdir()),
+    `asdblend-${process.getuid?.() ?? ""}-${key}-${name}`,
+  );
+}
+function privateDir(path: string) {
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (!st) return false;
+  if (
+    !st.isDirectory() ||
+    (process.getuid && (st.uid !== process.getuid() || st.mode & 0o077))
+  )
+    throw Error("Unsafe session directory " + path);
+  return true;
+}
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+function display(reply: Reply, json?: boolean) {
+  if (reply.error || !json) {
+    if (reply.stdout) process.stdout.write(reply.stdout);
+    if (reply.stderr) process.stderr.write(reply.stderr);
+  }
+  if (reply.error) throw Error(reply.error);
+  const data = reply.data ?? {};
+  if (json)
+    console.log(
+      JSON.stringify({
+        ...data,
+        ...(reply.stdout ? { stdout: reply.stdout } : {}),
+        ...(reply.stderr ? { stderr: reply.stderr } : {}),
+      }),
+    );
+  else
+    for (const [key, value] of Object.entries(data))
+      console.log(key, JSON.stringify(value));
+}
+
+function workerArgs(
+  input: string | undefined,
+  threads: string | number,
+  mode: "serve" | "report",
+  first: string,
+  second: string,
+) {
+  return [
+    "-b",
+    "--factory-startup",
+    "--disable-autoexec",
+    "-t",
+    String(threads),
+    ...(input ? [input] : []),
+    "--python-exit-code",
+    "1",
+    "-P",
+    worker,
+    "--",
+    mode,
+    first,
+    second,
+  ];
+}
+
+export function printReport(
+  blender: string,
+  file: string | undefined,
+  command: string,
+  options: Options,
+) {
+  const dir = mkdtempSync(join(tmpdir(), "asdblend-report-"));
+  try {
+    const request = join(dir, "request.json"),
+      output = join(dir, "result.json");
+    writeFileSync(request, JSON.stringify({ command, options }));
+    const r = spawnSync(
+      blender,
+      workerArgs(file, 1, "report", request, output),
+      { encoding: "utf8", maxBuffer: 128 * 1024 ** 2 },
+    );
+    if (r.error) throw r.error;
+    if (r.status !== 0 || !existsSync(output)) throw Error(r.stdout + r.stderr);
+    display(JSON.parse(readFileSync(output, "utf8")), !!options.json);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function session(
+  command: string,
+  options: Options,
+  blender: string,
+  payload: object = {},
+) {
+  const name = String(options.session ?? "default");
+  const dir = folder(name),
+    ready = join(dir, "ready.json"),
+    log = join(dir, "blender.log");
+  const readReady = () => JSON.parse(readFileSync(ready, "utf8"));
+  if (command === "start" || (command === "exec" && options.start)) {
+    if (privateDir(dir)) {
+      if (!existsSync(ready) || alive(readReady().pid))
+        throw Error(
+          "Session already active or starting: " + name + " (" + dir + ")",
+        );
+      const stale = dir + "-stale-" + randomUUID();
+      renameSync(dir, stale);
+      console.error("Preserved stale session at " + stale);
+    }
+    mkdirSync(dir, { mode: 0o700 });
+    const input = options.input as string | undefined;
+    const args = workerArgs(
+      input,
+      String(options.threads ?? 1),
+      "serve",
+      dir,
+      name,
+    );
+    const fd = openSync(log, "wx");
+    let child;
+    try {
+      child = spawn(blender, args, {
+        detached: true,
+        stdio: ["ignore", fd, fd],
+      });
+    } finally {
+      closeSync(fd);
+    }
+    let failure: Error | undefined;
+    child.on("error", (e) => {
+      failure = e;
+    });
+    while (!existsSync(ready)) {
+      if (failure || child.exitCode !== null || child.signalCode !== null) {
+        const message =
+          failure?.message || readFileSync(log, "utf8").slice(-4096);
+        rmSync(dir, { recursive: true, force: true });
+        throw Error("Blender session failed to start: " + message);
+      }
+      await delay(20);
+    }
+    child.unref();
+    if (command === "start")
+      return display({ data: readReady() }, !!options.json);
+  }
+  if (!privateDir(dir) || !existsSync(ready)) {
+    throw Error("No running session " + name + " here. Use session start.");
+  }
+  const { pid } = readReady();
+  const dead = () =>
+    Error("Session exited. Check " + log + " and use session start.");
+  if (!alive(pid)) throw dead();
+  const id = join(dir, randomUUID());
+  writeFileSync(id + ".tmp", JSON.stringify({ command, options, ...payload }), {
+    flag: "wx",
+  });
+  renameSync(id + ".tmp", id + ".job");
+  while (!existsSync(id + ".reply")) {
+    if (!alive(pid) || !existsSync(ready)) throw dead();
+    await delay(15);
+  }
+  const reply: Reply = JSON.parse(readFileSync(id + ".reply", "utf8"));
+  rmSync(id + ".reply");
+  if (reply.stopped) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  display(reply, !!options.json);
+}

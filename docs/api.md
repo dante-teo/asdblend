@@ -10,7 +10,7 @@ asdblend api --search socket --json
 asdblend api render
 ```
 
-Categories are `values`, `scene`, `geometry`, `spatial`, `animation`, `camera`, `material`, `lighting` and `render`. Search matches text in the signature, description and category without regard to case. JSON returns an array with `name`, `category`, `signature`, `details` and `example` for each match. Examples can depend on a particular scene or input file. See the [worked example](workflows.md) for a complete edit.
+Categories are `values`, `scene`, `geometry`, `spatial`, `animation`, `camera`, `material`, `grooming`, `lighting` and `render`. Search matches text in the signature, description and category without regard to case. JSON returns an array with `name`, `category`, `signature`, `details` and `example` for each match. Examples can depend on a particular scene or input file. See the [worked example](workflows.md) for a complete edit.
 
 ## Editing a weighted region
 
@@ -438,6 +438,122 @@ Select CPU or available Cycles GPU backend for current session, enabling matchin
 
 ```text
 device("CPU")
+```
+
+## grid(columns, rows, sample, wrap=False, name='Grid')
+
+Link a quad mesh from sample(u,v) on [0,1]². Counts are vertices per row and column. wrap joins the last column back to u=0. Return Object.
+
+```text
+fn wave(u,v) { return (u,v,u*v) }
+o=grid(16,12,wave)
+```
+
+## loft(sections, resolution=32, caps=True, name='Loft')
+
+Join ascending elliptical rings (z,rx,ry) or (x,y,z,rx,ry) in local BU with quads and optional end caps. Return mesh Object.
+
+```text
+head=loft([(0,.4,.3),(.6,.6,.5),(1,.2,.2)],resolution:48)
+```
+
+## ellipsoid(radii, center=(0,0,0), segments=32, name='Ellipsoid')
+
+Create unit-scale UV mesh Object at center with XYZ radii in BU.
+
+```text
+eye=ellipsoid((12mm,11mm,12mm))
+```
+
+## near(obj, center, radius, falloff='smooth', space='local')
+
+Return a mask within a scalar or XYZ radius of center on base mesh vertices. Local or world BU. Smooth, linear or constant weights.
+
+```text
+patch=near(lookup("Cube"),(1,1,1),.5)
+```
+
+## deform(selection, offset, key=None)
+
+Move selected vertices by weighted local XYZ BU or offset(position,normal) deltas. Optional fresh relative shape key. Return key or None.
+
+```text
+deform(near(lookup("Cube"),(1,1,1),.5),(0,0,2cm),key:"Lift")
+```
+
+## inflate(selection, amount, falloff=0, key=None)
+
+Inflate a weighted mask along base normals by local BU. Optional radius as in displace, or smooth to ease mask weights. Return shape key or None.
+
+```text
+o=sphere()
+inflate(near(o,(0,0,1),.4),1cm,key:"Cap")
+```
+
+## surfaceSampler(obj)
+
+Snapshot evaluated mesh in world BU. Return a reusable ray function (origin,direction,distance) giving (point,normal,face,distance) or None on miss.
+
+```text
+hit=surfaceSampler(lookup("Cube"))
+p=hit((0,0,3),(0,0,-1))[0]
+```
+
+## paint(selection, name, color, base=(0,0,0,1))
+
+Blend linear RGBA color or color(localPosition) into a point FLOAT_COLOR attribute by mask weights. New attributes start at base. Return attribute.
+
+```text
+o=sphere()
+paint(near(o,(0,0,1),.4),"Blush",#ed877a)
+```
+
+## procedural(base=(.8,.8,.8,1), tint=None, scale=20, bump=0, rough=.5, sss=0, attribute=None, name='Procedural')
+
+Principled Material with optional painted color attribute instead of base, noise tint and micro-bump distance in BU. Scale uses generated coordinates.
+
+```text
+m=procedural(#c87c64,#edaa89,scale:90,bump:.2mm,sss:.12)
+```
+
+## scatter(surface, count, seed=0)
+
+Sample seeded world-space (position,normal) roots by triangle area. Object uses evaluated mesh. Weighted selection uses linearly interpolated density on the base mesh.
+
+```text
+roots=scatter(sphere(),100,seed:7)
+```
+
+## strands(paths, radius=.001, taper=0, name='Strands', material=None)
+
+Batch XYZ paths into one 3D POLY curve Object. Optional fourth value per point multiplies radius in BU. Taper 0 is constant, 1 ends at zero.
+
+```text
+hair=strands([[(0,0,0),(0,0,.2)]],radius:.1mm,taper:.9)
+```
+
+## groom(roots, guides=None, length=.1, radius=.001, taper=.9, variation=0, seed=0, name='Groom', material=None)
+
+Grow scatter roots along normals by length BU or follow nearest world XYZ guide path at its own length. Seeded fractional length variation. Return one tapered curve Object.
+
+```text
+hair=groom(scatter(sphere(),120),length:3cm,variation:.2,seed:5)
+```
+
+## landmarks(cam, points, size=None)
+
+Project world XYZ points or Object origins to top-left pixel coordinates at current framing. Optional (width,height) scales coordinates only.
+
+```text
+xy=landmarks(lookup("Camera"),[lookup("Cube")])
+```
+
+## alignCamera(cam, points, pixels, size=None)
+
+Fit lens or orthographic scale and XY shift by least squares to top-left reference pixels. Fixed pose, single-user camera. Return RMS error in pixels.
+
+```text
+error=alignCamera(lookup("Camera"),[(-1,0,0),(1,0,0)],[(80,90),(200,90)],size:(320,180))
 ```
 
 ## Render destinations

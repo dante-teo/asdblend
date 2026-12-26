@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { session, printReport, type Options } from "./session.js";
 import { compile } from "./compiler.js";
 import { parseArgs } from "node:util";
 import { StringDecoder } from "node:string_decoder";
@@ -19,7 +20,15 @@ const version = JSON.parse(
 const runtime = new URL("../runtime.py", import.meta.url);
 const help = `asdblend ${version}
 doctor [--blender path] [--devices] [--json]
-inspect file.blend [--find glob] [--object name | --camera] [--frame N] [--json]
+session start [base.blend] [--threads N] | status | checkpoint [name] | rollback [name] | save new.blend | stop
+exec source.asdb|- [--component name] [--atomic] [--no-lib] [--start [--input base.blend]]
+  [--preview new.png] [--object name --fields keys,origin] [--output new.blend] [--stop]
+inspect [file.blend] [--find glob] [--object name | --camera] [--frame N] [--fields a,b]
+  [--changed] [--shared] [--at x,y] [--region x,y,w,h] [--dependents name] [--landmarks names] [--components]
+preview [file.blend] [--object name | --region x,y,w,h] [--padding 10%] [--views names] [--columns N]
+compare [file.blend] (--reference image | --before checkpoint) [--mode sheet|side|overlay|diff] [--opacity 0.5]
+  preview and compare accept --view camera --frame N --size N|WxH --samples N --output new.png
+  Omit file.blend to use a local session. Add --session name or --json to session commands.
 api [name] [--search text] [--category name] [--examples] [--json]
 check source.asdb
 compile source.asdb [-o file.py] (default stdout)
@@ -29,53 +38,25 @@ function fresh(path: string) {
   if (lstatSync(path, { throwIfNoEntry: false }))
     throw Error("Refusing existing path " + path);
 }
-function printReport(
-  blender: string,
-  file: string | undefined,
-  options: Record<string, string | boolean | undefined>,
-) {
-  const dir = mkdtempSync(join(tmpdir(), "asdblend-report-"));
-  try {
-    const py = join(dir, "report.py"),
-      output = join(dir, "report.json");
-    writeFileSync(
-      py,
-      readFileSync(runtime, "utf8") +
-        "\n" +
-        readFileSync(new URL("../inspection.py", import.meta.url), "utf8"),
-    );
-    const r = spawnSync(
-      blender,
-      [
-        "-b",
-        "--factory-startup",
-        "--disable-autoexec",
-        "-t",
-        "1",
-        ...(file ? [resolve(file)] : []),
-        "--python-exit-code",
-        "1",
-        "-P",
-        py,
-        "--",
-        output,
-        JSON.stringify(options),
-      ],
-      { encoding: "utf8" },
-    );
-    if (r.error) throw r.error;
-    if (r.status || !existsSync(output)) throw Error(r.stdout + r.stderr);
-    const data = JSON.parse(readFileSync(output, "utf8"));
-    return console.log(
-      options.json
-        ? JSON.stringify(data)
-        : Object.entries(data)
-            .map(([k, value]) => k + " " + JSON.stringify(value))
-            .join("\n"),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+
+function allowed(v: Options, ...flags: string[]) {
+  for (const k of Object.keys(v))
+    if (k !== "json" && !flags.includes(k)) throw Error("Unexpected --" + k);
+}
+function project(file: string) {
+  if (!file.endsWith(".blend") || !existsSync(file))
+    throw Error("Expected existing input .blend");
+  return resolve(file);
+}
+function destination(path: string, suffix: string) {
+  if (!path.endsWith(suffix))
+    throw Error("Expected " + suffix + " destination");
+  fresh(path);
+  return resolve(path);
+}
+function positive(n: string | undefined) {
+  if (n !== undefined && !/^[1-9]\d*$/.test(n))
+    throw Error("Expected a positive integer");
 }
 
 function bufferedRun(
@@ -171,6 +152,30 @@ async function main() {
     allowPositionals: true,
     options: {
       help: bool,
+      session: str,
+      start: bool,
+      stop: bool,
+      preview: str,
+      component: str,
+      atomic: bool,
+      components: bool,
+      changed: bool,
+      shared: bool,
+      fields: str,
+      at: str,
+      dependents: str,
+      landmarks: str,
+      view: str,
+      views: str,
+      size: str,
+      samples: str,
+      columns: str,
+      region: str,
+      padding: str,
+      reference: str,
+      before: str,
+      mode: str,
+      opacity: str,
       devices: bool,
       camera: bool,
       object: str,
@@ -192,22 +197,198 @@ async function main() {
     },
   });
   if (v.version) return console.log(version);
+  for (const [key, value] of Object.entries(v))
+    if (value === "") throw Error("Empty --" + key);
   if (v.help || !cmd) return console.log(help);
   if (v.stream && cmd !== "run") throw Error("--stream requires run");
   const blender = v.blender || process.env.BLENDER || "blender";
-  if (cmd === "inspect" || (cmd === "doctor" && v.devices)) {
-    const inspect = cmd === "inspect";
-    if (
-      extra.length ||
-      (inspect
-        ? !file?.endsWith(".blend") || !existsSync(file) || v.devices
-        : file) ||
-      (v.object && v.camera) ||
-      (v.frame !== undefined && !/^-?\d+$/.test(v.frame))
-    )
-      throw Error(help);
-    return printReport(blender, file, v);
+  function startup(input = v.input) {
+    positive(v.threads);
+    if (input) v.input = project(input);
   }
+  if (cmd === "session") {
+    if (extra.length > 1) throw Error(help);
+    const arg = extra[0];
+    switch (file) {
+      case "start":
+        allowed(v, "session", "blender", "threads", "input");
+        if (arg && v.input) throw Error("Choose one input");
+        startup(arg);
+        break;
+      case "rollback":
+      case "checkpoint":
+        allowed(v, "session");
+        if (arg && !/^[\w-]{1,64}$/.test(arg))
+          throw Error("Invalid checkpoint name");
+        break;
+      case "save":
+        allowed(v, "session", "output");
+        if (!!arg === !!v.output)
+          throw Error("Expected one new .blend destination");
+        v.output = destination((arg || v.output)!, ".blend");
+        break;
+      case "stop":
+      case "status":
+        allowed(v, "session");
+        if (arg) throw Error(help);
+        break;
+      default:
+        throw Error(help);
+    }
+    return session(file, v, blender, { arg });
+  }
+  if (v.size !== undefined && !/^[1-9]\d*(x[1-9]\d*)?$/.test(v.size))
+    throw Error("Expected size N or WxH");
+  const views = [
+    "view",
+    "views",
+    "region",
+    "padding",
+    "samples",
+    "columns",
+    "size",
+  ];
+  const comparison = ["reference", "before", "mode", "opacity"];
+  function review(compare: boolean) {
+    if ((v.view && v.views) || (v.object && v.region) || (v.output && v.o))
+      throw Error(help);
+    positive(v.samples);
+    positive(v.columns);
+    if (
+      v.padding !== undefined &&
+      !/^(?:\d+(?:\.\d+)?|\.\d+)%?$/.test(v.padding)
+    )
+      throw Error("Invalid padding");
+    if (v.padding && !v.object && !v.region)
+      throw Error("Padding requires an object or region");
+    if (
+      v.mode !== undefined &&
+      !["sheet", "side", "overlay", "diff"].includes(v.mode)
+    )
+      throw Error("Invalid comparison mode");
+    if (
+      v.opacity !== undefined &&
+      (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(v.opacity.trim()) ||
+        !(Number(v.opacity) >= 0 && Number(v.opacity) <= 1))
+    )
+      throw Error("Expected opacity between 0 and 1");
+    if (compare) {
+      if (
+        !!v.before === !!v.reference ||
+        (cmd === "compare" && file && v.before)
+      )
+        throw Error("Choose --reference IMAGE or a live --before CHECKPOINT");
+      if (v.reference) {
+        if (!existsSync(v.reference)) throw Error("Missing reference image");
+        v.reference = resolve(v.reference);
+      }
+    }
+  }
+  if (cmd === "exec") {
+    allowed(
+      v,
+      "session",
+      "component",
+      "atomic",
+      "no-lib",
+      "start",
+      "stop",
+      "output",
+      "preview",
+      "fields",
+      "object",
+      ...(v.start ? ["input", "blender", "threads"] : []),
+      ...(v.preview ? [...views, ...comparison] : []),
+    );
+    if (v.start) startup();
+    if (v.output) v.output = destination(v.output, ".blend");
+    if ((v.fields && !v.object) || (v.object && !v.fields && !v.preview))
+      throw Error("Use --object with --fields or --preview");
+    if (v.preview) {
+      review(comparison.some((k) => k in v));
+      v.preview = destination(v.preview, ".png");
+    }
+    if (extra.length || !(file === "-" || file?.endsWith(".asdb")))
+      throw Error(help);
+    const compiled = compile(
+      readFileSync(file === "-" ? 0 : file, "utf8"),
+      !v["no-lib"],
+      true,
+    );
+    if (v.component && !compiled.components.includes(v.component))
+      throw Error("Unknown component " + v.component);
+    return session(cmd, v, blender, {
+      ...compiled,
+      file: resolve(file === "-" ? "stdin.asdb" : file),
+    });
+  }
+  if (
+    ["inspect", "preview", "compare"].includes(cmd) ||
+    (cmd === "doctor" && v.devices)
+  ) {
+    if (extra.length || (file && v.session)) throw Error(help);
+    if (cmd === "doctor") {
+      allowed(v, "devices", "blender");
+      if (file) throw Error(help);
+    } else {
+      if (v.frame !== undefined && !/^-?\d+$/.test(v.frame))
+        throw Error("Expected integer frame");
+      const common = ["session", "blender", "frame", "object", "view", "size"];
+      if (cmd === "inspect") {
+        allowed(
+          v,
+          ...common,
+          "find",
+          "camera",
+          "changed",
+          "fields",
+          "shared",
+          "at",
+          "region",
+          "dependents",
+          "landmarks",
+          "components",
+        );
+        const selectsObject =
+          v.object || v.camera || v.at || v.region || (v.find && !v.changed);
+        if (
+          (v.object && v.camera) ||
+          (file && v.changed) ||
+          (v.fields && !selectsObject)
+        )
+          throw Error(help);
+      } else {
+        allowed(
+          v,
+          ...common,
+          ...views,
+          "output",
+          "o",
+          ...(cmd === "compare" ? comparison : []),
+        );
+        review(cmd === "compare");
+        v.output = destination(
+          v.output || v.o || cmd + "-" + Date.now() + ".png",
+          ".png",
+        );
+      }
+      if (!file) return session(cmd, v, blender);
+    }
+    return printReport(blender, file && project(file), cmd, v);
+  }
+  if (cmd === "run")
+    allowed(
+      v,
+      "blender",
+      "stream",
+      "threads",
+      "keep",
+      "input",
+      "output",
+      "no-lib",
+    );
+  if (cmd === "compile") allowed(v, "o", "no-lib");
+  if (cmd === "check") allowed(v, "no-lib");
   if (cmd === "doctor") {
     console.log(
       "asdblend",
@@ -289,11 +470,7 @@ async function main() {
     if (!/^[1-9]\d*$/.test(v.threads)) throw Error("Expected positive threads");
     args.push("-t", v.threads);
   }
-  if (v.input) {
-    if (!v.input.endsWith(".blend") || !existsSync(v.input))
-      throw Error("Expected existing input .blend");
-    args.push(resolve(v.input));
-  }
+  if (v.input) args.push(project(v.input));
   const q = JSON.stringify;
   args.push(
     "--python-exit-code",

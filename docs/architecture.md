@@ -2,10 +2,28 @@
 
 src/compiler.ts lexes DSL tokens with line and column positions. src/native.ts uses the host CPython tokenizer inside an open delimiter to locate each py boundary, ignoring string and comment braces. Only source text passes through this build step. The recursive parser groups statements and nested block bodies into a tree. Emission validates block shapes, return scope, keywords, properties and literals. Expression token rewriting delegates precedence and final syntax checks to CPython compile without executing user code.
 
-Mixed scripts embed runtime.py once. Python-only scripts skip reading that resource entirely. No runtime process, object bridge or Node dependency in Blender. The CLI keeps a generated-line to input-line map for execution diagnostics. Runtime helper frames remain in the traceback. Generated columns can differ after expansion. Configuration calls map to the block header.
+Mixed scripts embed runtime.py once. Python-only scripts skip reading that resource entirely. A standalone script needs no separate service, object bridge or Node dependency in Blender. The CLI keeps a generated-line to input-line map for execution diagnostics. Runtime helper frames remain in the traceback. Generated columns can differ after expansion. Configuration calls map to the block header.
 
 Both execution modes use the same Blender arguments and source map. The default runner buffers the child’s output. The streaming runner pipes the original bytes to each destination and decodes a separate copy for traceback matching. It keeps a bounded tail per channel for split lines and a set of mapped source lines. Waiting for the child’s `close` event lets both pipes finish before reporting locations and removing temporary files. See [output and cancellation](compatibility.md#output-and-cancellation).
 
 Add a helper first in py, move to a sibling module and import normally. For distribution add an ordinary function in runtime.py with the existing signature and docstring convention for API discovery. Add a real data assertion and regenerate the API reference. No compiler changes for new operations.
 
-The CLI builds inspection reports from runtime helpers and inspection.py in a temporary Blender script. Only the CLI loads the report code. Categories come from section comments in runtime.py. After building, run `node scripts/api.mjs` to regenerate the reference from `asdblend api --json`.
+The CLI loads inspection.py and review.py through worker.py for both one-shot reports and live requests. Standalone compilation excludes these files. Categories come from section comments in runtime.py. After building, run `node scripts/api.mjs` to regenerate the reference from `asdblend api --json`.
+
+## Optional live worker
+
+src/session.ts starts a detached, background Blender. A per-user and per-directory name identifies a private request directory with owner and permission checks on POSIX. Each client writes a uniquely named JSON job and renames it into the inbox when complete. The main thread in worker.py consumes one job at a time. It publishes responses by the same rename protocol. One-shot reports and sessions share the Blender launcher arguments. The CLI validates review options before dispatch. The worker acknowledges a successful stop in its reply before the client removes temporary state. There is no network listener. This is a trusted local code execution interface. The temporary directory provides isolation between ordinary local users, with no sandbox for a script running under your account.
+
+Live compilation uses the ordinary parser, syntax check and line map. The client omits the embedded helper source. The worker makes a fresh script namespace and copies preloaded helper bindings only for mixed scripts. Blender data and cached Python modules stay in the worker. Inspection defers expensive bounds scans until requested. Changes combine lightweight before and after signatures with dependency graph notifications. Review renders to a private folder and creates the requested image exclusively.
+
+### Animation and camera isolation
+
+Blender reevaluates animated properties when it returns to a frame. A round trip with `frame_set()` can therefore discard an unkeyed value. For explicit `--frame` requests, `worker.py` saves a disposable copy and passes the request, checkpoint paths and last change summary to a one-shot worker. The live worker waits for its reply. Queries without that flag stay in the live process.
+
+Rollback opens a working copy beside the checkpoint so relative asset paths keep the same base directory. Blender refuses to append from the file it currently has open. Keeping the checkpoint separate lets `compare --before` append its scene even immediately after rollback.
+
+For each view, `review.py` temporarily unbinds timeline cameras during rendering and restores the bindings and scene camera on exit. The checkpoint scene receives a copy of the current evaluated camera pose and optics. Both images use the same crop. The worker removes the temporary scene and its imported data after comparison.
+
+### Component rebuilds
+
+The compiler lowers top-level components to zero-argument Python builders, checks and orders their declared edges and fingerprints emitted code plus shared setup. The runtime stores a registry in a scene custom property and opaque ownership identifiers on newly created local data. It follows prerequisites and invalidated consumers through a work queue, checks ownership and external users for the complete replacement set, then rebuilds in dependency order. Live replacement takes one recovery copy per dirty batch. A no-op does not write a snapshot. Component names are scoped to a scene. See [component boundaries](language.md#components).

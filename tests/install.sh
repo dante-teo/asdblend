@@ -14,7 +14,11 @@ test "$("$cli" --version)" = "$version"
 printf 'o=sphere()\npy { assert len(o.data.vertices) == 482 }\n' > demo.asdb
 "$cli" run demo.asdb --threads 1 --output demo.blend
 "$cli" inspect demo.blend --object Sphere --json | grep -q '"bounds"'
+"$cli" exec "$d/asdblend-$version/examples/portrait.asdb" --start --preview tiny.png --size 32x32 --output live.blend --stop --json | grep -q '"built"'
+test -s tiny.png
+"$cli" inspect live.blend --components --json | grep -q '"hair"'
 if [ "${1:-}" = "--archive-only" ]; then exit 0; fi
 pnpm dlx skills add "$root" --list
 pnpm dlx skills add "$root" --skill asdblend -a codex -y
 test -f .agents/skills/asdblend/SKILL.md
+test -f .agents/skills/asdblend/references/live.md

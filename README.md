@@ -1,17 +1,35 @@
-# asdblend 0.2
+# asdblend 0.3.0
 
-A compact language for agents authoring Blender scenes. Compile .asdb into readable Python. Use native Blender objects everywhere. When a helper is missing, put any Python implementation or import inside `py { ... }` and call it immediately.
+Build, inspect and revise Blender scenes from an agent or the terminal. Keep Blender open across edits, or compile .asdb into standalone Python. Use native Blender objects throughout. When a helper is missing, put any Python implementation or import inside `py { ... }` and call it immediately.
 
 ```text
-o = sphere(1)
-py {
-    def top(v):
-        return v.co.z > .7
-}
-region(o,"cap",top)
-displace(o@cap,2cm,key:"Lift")
-assign(o,material(base:#ce6746))
+head = ellipsoid((.8,.75,1),name:"Head")
+patch = near(head,(.34,-.66,0),.32)
+deform(patch,(0,-2cm,0),key:"Cheek")
+assign(head,procedural(#c87c64,#edaa89,scale:90,bump:.2mm))
 ```
+
+## Try the live workflow
+
+![Two views from the included portrait example](docs/portrait.png)
+
+From a checkout with Blender, Python 3 and Node 22+ available, run the following in order. Use new output names.
+
+```sh
+pnpm install
+pnpm build
+./dist/cli.js exec examples/portrait.asdb --start --preview views.png --views Front,ThreeQuarter --size 96x96
+./dist/cli.js session checkpoint original
+./dist/cli.js inspect --object Face --fields bounds,keys
+printf '%s\n' 'lookup("Hair").data.bevel_depth=2cm' | ./dist/cli.js exec - --atomic
+./dist/cli.js compare --before original --view Front --object Hair --size 96x96 --output comparison.png
+./dist/cli.js session save revised.blend
+./dist/cli.js session stop
+```
+
+The comparison uses the Front camera for both renders, even if a timeline marker selects another camera. To try another edit from the same starting point, run `./dist/cli.js session rollback original` before stopping. You can reuse `--before original` with a fresh output path.
+
+The [live guide](docs/live.md) covers regional renders, reference overlays and image queries. For animation, see [how to inspect a keyed frame while preserving a live edit](docs/live.md#check-an-animated-property). The [portrait example](examples/portrait.asdb) uses [components](docs/language.md#components) to rebuild changed parts and their declared dependents. New helpers include `loft`, `near`, `deform`, `paint`, `procedural`, `scatter`, `groom` and `alignCamera`. Run `./dist/cli.js api NAME` for signatures and examples.
 
 ## Install with Homebrew
 
@@ -21,7 +39,7 @@ asdblend --version
 asdblend doctor
 ```
 
-Homebrew supplies Node and Python. Install Blender separately for execution. If Blender is outside your PATH, set `BLENDER` to its executable. On macOS the standard app path is `/Applications/Blender.app/Contents/MacOS/Blender`.
+Check the installed version. The live workflow requires 0.3.0 or later. Use the checkout commands above if the tap still ships an older build. Homebrew supplies Node and Python. Install Blender separately for execution. If Blender is outside your PATH, set `BLENDER` to its executable. On macOS the standard app path is `/Applications/Blender.app/Contents/MacOS/Blender`.
 
 ```sh
 brew update
@@ -60,7 +78,7 @@ The table uses the installed `asdblend` command. When working from source, subst
 | Follow Blender output during a long run | `asdblend run scene.asdb --stream --threads 1` |
 | Run the Python-only example | `asdblend run examples/native.asdb --no-lib --threads 1` |
 
-**New in 0.2.1** — Add `--stream` to follow a running job. By default, `run` prints Blender output after it exits. The [camera walkthrough](docs/workflows.md#follow-a-running-job) shows how to print progress, key a camera and check the result. If `keys` or `clearKeys` refuses an edit, use the [action and slot details](docs/workflows.md#scoped-animation-edits) in the error to identify the affected animation.
+Add `--stream` to follow a running job. By default, `run` prints Blender output after it exits. The [camera walkthrough](docs/workflows.md#follow-a-running-job) shows how to print progress, key a camera and check the result. If `keys` or `clearKeys` refuses an edit, use the [action and slot details](docs/workflows.md#scoped-animation-edits) in the error to identify the affected animation.
 
 For an existing project, write `edit.asdb` using its actual object and group names. The [Cube example](examples/edit.asdb) assumes no prior shape keys or group named `top`. Both [study](examples/study.asdb) and [native](examples/native.asdb) reset the scene, so use them only for new scenes. Native writes `native.png` and `native.blend` in the working directory.
 
@@ -71,7 +89,7 @@ asdblend compile examples/study.asdb -o study.py
 blender -b --factory-startup -t 1 --python-exit-code 1 -P study.py
 ```
 
-**Output safety.** Use fresh paths for `-o`, `--keep`, `--output` and images. The CLI saves a project copy only when given `--output`. Scripts can also write their own files. See [render behavior](docs/api.md#render-destinations) and [diagnostics](docs/compatibility.md#troubleshooting).
+**Output safety.** Use fresh paths for `-o`, `--keep`, `--output` and images. Use `--output` or `session save` for a durable project copy. Stopping a session discards its temporary checkpoints. Scripts can also write their own files. See [render behavior](docs/api.md#render-destinations) and [diagnostics](docs/compatibility.md#troubleshooting).
 
 ## Agent Skill
 
@@ -84,6 +102,8 @@ pnpm dlx skills add dante-teo/asdblend --skill asdblend -a codex
 Alternatively use `npx skills add dante-teo/asdblend --skill asdblend -a codex`. The skill provides instructions for agents. It does not install Blender or the compiler. See [verification instructions](docs/compatibility.md#reproduce-the-verification) for testing the archive and local skill in isolation.
 
 ## Measured authoring cost
+
+The [five-edit replay](docs/workflow-benchmark.md) checks the same portrait revisions with direct Blender Python, 0.2.1 and the live CLI. On the tested Mac, the median time for five edits fell from 4.54 seconds with 0.2.1 to 1.32 seconds with 0.3.0. Both used five CLI calls. The first preview took about 0.9 seconds in both versions. Subsequent revisions averaged 901 ms with 0.2.1 and 100 ms in the live session. These scripted runs used 48 × 48 previews and omitted `--frame`. See the [agent trial protocol](docs/agent-benchmark.md) for recording actual model usage and retries.
 
 Across [20 paired examples](docs/benchmarks.md), the sources used 411 tokens in asdblend and 1,177 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. The report separates one-time documentation and library costs from source tokens.
 

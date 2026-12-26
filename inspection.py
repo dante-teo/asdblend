@@ -1,7 +1,5 @@
-"""CLI-only Blender report. Executed after runtime.py in the same namespace."""
-import json
-import sys
-from collections import Counter
+"""Read-only scene queries used by live sessions and one-shot inspection."""
+from collections import Counter, defaultdict
 
 
 def _animation(owner):
@@ -9,60 +7,201 @@ def _animation(owner):
             for c in _channels(owner)] if owner else []
 
 
-def _details(o):
-    evaluated = o.evaluated_get(_b.context.evaluated_depsgraph_get())
-    m = evaluated.matrix_world
+def _bounds(o):
     try:
         b = bbox(o)
     except ValueError:
-        b = None
-    return dict(name=o.name, type=o.type, collections=[c.name for c in o.users_collection],
-                parent=o.parent.name if o.parent else None, children=[c.name for c in children(o)],
-                local=list(evaluated.matrix_local.translation), origin=list(m.translation),
-                matrixWorld=[list(row) for row in m],
-                bounds=dict(min=list(b.min), max=list(b.max), center=list((b.min+b.max)/2),
-                            dimensions=list(b.max-b.min)) if b else None,
-                viewport=o.visible_get(), hideRender=evaluated.hide_render,
-                materials=[dict(name=s.name, users=s.material.users if s.material else 0, link=s.link)
-                           for s in o.material_slots],
-                modifiers=[dict(name=x.name,type=x.type,viewport=x.show_viewport,render=x.show_render)
-                           for x in evaluated.modifiers],
-                constraints=[dict(name=x.name,type=x.type,target=getattr(getattr(x,'target',None),'name',None))
-                             for x in evaluated.constraints],
-                data=o.data.name if o.data else None,
-                dataObjects=[x.name for x in _b.data.objects if x.data == o.data] if o.data else [],
-                animation=_animation(o), dataAnimation=_animation(o.data))
+        return None
+    return dict(min=list(b.min),max=list(b.max),center=list((b.min+b.max)/2),dimensions=list(b.max-b.min))
 
 
-def _report(options):
+def _keys(o):
+    keys = getattr(o.data,'shape_keys',None)
+    return [dict(name=k.name,value=k.value,min=k.slider_min,max=k.slider_max)
+            for k in keys.key_blocks] if keys else []
+
+
+def _custom(owner):
+    return {k:v for k,v in owner.items() if not k.startswith('_') and isinstance(v,(int,float,bool,str))}
+
+
+def _parameters(o):
+    mods = {}
+    for m in o.modifiers:
+        values = _custom(m) if m.type=='NODES' else {}
+        for p in m.bl_rna.properties:
+            if p.is_readonly or p.is_hidden or p.type not in ('FLOAT','INT','BOOLEAN','ENUM'):
+                continue
+            value = getattr(m,p.identifier)
+            values[p.identifier] = list(value) if getattr(p,'is_array',False) or isinstance(value,set) else value
+        mods[m.name] = values
+    shaders = {}
+    for slot in o.material_slots:
+        if not slot.material or not slot.material.node_tree:
+            continue
+        shaders[slot.name] = {
+            n.name:{s.identifier:s.default_value if s.type in ('VALUE','INT','BOOLEAN') else list(s.default_value)
+                    for s in n.inputs if s.enabled and not s.is_linked and s.type in ('VALUE','INT','BOOLEAN','RGBA','VECTOR')}
+            for n in slot.material.node_tree.nodes if n.inputs}
+    return dict(location=list(o.location),rotation=list(o.rotation_euler),scale=list(o.scale),
+                custom=_custom(o),keys=_keys(o),modifiers=mods,shaders=shaders)
+
+
+def _relations(o):
+    if o.parent:
+        yield dict(object=o.parent.name,via='parent')
+    for prop,items in (('modifier',o.modifiers),('constraint',o.constraints)):
+        for item in items:
+            for p in item.bl_rna.properties:
+                if p.type=='POINTER' and p.fixed_type.identifier=='Object':
+                    target = getattr(item,p.identifier)
+                    if target:
+                        yield dict(object=target.name,via=prop,name=item.name,property=p.identifier)
+            if prop=='modifier' and item.type=='NODES':
+                for key,value in item.items():
+                    if isinstance(value,_b.types.Object):
+                        yield dict(object=value.name,via=prop,name=item.name,property=key)
+    if o.type=='CAMERA' and o.data.dof.focus_object:
+        yield dict(object=o.data.dof.focus_object.name,via='focus')
+
+
+def _details(o,fields=None):
+    evaluated = o.evaluated_get(_b.context.evaluated_depsgraph_get())
+    m = evaluated.matrix_world
+    # Delay geometry conversion and data-user scans until explicitly needed.
+    values = dict(name=lambda:o.name, type=lambda:o.type, collections=lambda:[c.name for c in o.users_collection],
+                  parent=lambda:o.parent.name if o.parent else None, children=lambda:[c.name for c in children(o)],
+                  local=lambda:list(evaluated.matrix_local.translation), origin=lambda:list(m.translation),
+                  matrixWorld=lambda:[list(row) for row in m],bounds=lambda:_bounds(o),
+                  viewport=lambda:o.visible_get(),hideRender=lambda:evaluated.hide_render,
+                  materials=lambda:[dict(name=s.name,users=s.material.users if s.material else 0,link=s.link)
+                                    for s in o.material_slots],
+                  modifiers=lambda:[dict(name=x.name,type=x.type,viewport=x.show_viewport,render=x.show_render)
+                                    for x in evaluated.modifiers],
+                  constraints=lambda:[dict(name=x.name,type=x.type,target=getattr(getattr(x,'target',None),'name',None))
+                                      for x in evaluated.constraints],
+                  data=lambda:o.data.name if o.data else None,
+                  dataObjects=lambda:[x.name for x in _b.data.objects if x.data==o.data] if o.data else [],
+                  animation=lambda:_animation(o),dataAnimation=lambda:_animation(o.data),keys=lambda:_keys(o))
+    if o.type=='CAMERA':
+        values['lens'] = lambda:evaluated.data.lens
+    if fields is not None:
+        values.update(parameters=lambda:_parameters(o),dependencies=lambda:list(_relations(o)),custom=lambda:_custom(o))
+        invalid = set(fields)-values.keys()
+        if invalid:
+            raise ValueError('Unknown field for '+o.name+': '+', '.join(sorted(invalid)))
+    return {k:values[k]() for k in (fields or values)}
+
+
+def _picker(cam,size):
+    w,h = size
+    scene = _b.context.scene
+    graph = _b.context.evaluated_depsgraph_get()
+    lo,hi = _extents(cam.data.view_frame(scene=scene))
+    mat = cam.matrix_world.normalized()
+    if cam.data.type not in ('PERSP','ORTHO'):
+        raise ValueError('Need a perspective or orthographic camera')
+    def query(x,y):
+        if not (0<=x<w and 0<=y<h):
+            raise ValueError('Pixel outside frame')
+        p = _Vector((lo.x+(hi.x-lo.x)*(x+.5)/w,hi.y-(hi.y-lo.y)*(y+.5)/h,lo.z))
+        if cam.data.type=='PERSP':
+            direction = p.normalized()
+            origin = _Vector((0,0,0))
+        else:
+            origin,direction = _Vector((p.x,p.y,0)),_Vector((0,0,-1))
+        scale = -1/direction.z
+        start = mat @ (origin+direction*(cam.data.clip_start*scale))
+        ray = mat.to_3x3() @ direction
+        remaining = (cam.data.clip_end-cam.data.clip_start)*scale
+        while remaining>0:
+            hit,point,normal,face,obj,_ = scene.ray_cast(graph,start,ray,distance=remaining)
+            if not hit:
+                return None
+            if not obj.hide_render and obj.visible_camera:
+                return dict(name=obj.name,point=list(point),normal=list(normal),face=face)
+            step = (point-start).length+max(1e-6,point.length*1e-6)
+            remaining -= step
+            start += ray*step
+    return query
+
+
+def _region_hits(cam,size,region,fields):
+    left,top,width,height = map(int,region.split(','))
+    if min(left,top)<0 or min(width,height)<1 or left+width>size[0] or top+height>size[1]:
+        raise ValueError('Region outside frame')
+    pick = _picker(cam,size)
+    hits = Counter()
+    cols,rows = min(32,width),min(32,height)
+    for j in range(rows):
+        for i in range(cols):
+            hit = pick(left+int((i+.5)*width/cols),top+int((j+.5)*height/rows))
+            if hit:
+                hits[hit['name']] += 1
+    objects = []
+    for name,count in hits.most_common():
+        item = dict(name=name,hits=count)
+        if fields:
+            item.update(_details(lookup(name),fields))
+        objects.append(item)
+    return dict(samples=rows*cols,objects=objects)
+
+
+def _report(options,changed):
     if options.get('devices'):
         prefs, types = _devices()
         return dict(backends=['CPU']+types, configured=prefs.compute_device_type,
                     devices=[dict(name=d.name,type=d.type,enabled=d.use) for d in prefs.devices])
     scene = _b.context.scene
-    if 'frame' in options:
-        scene.frame_set(int(options['frame']))
     r = scene.render
-    cam = scene.camera
-    report = dict(scene=scene.name, frame=scene.frame_current, objects=len(scene.objects),
-                  types=Counter(o.type for o in scene.objects), collections=len(scene.collection.children_recursive),
+    cam = scene.objects[options['view']] if 'view' in options else scene.camera
+    fields = options['fields'].split(',') if 'fields' in options else None
+    compact = fields or any(k in options for k in ('at','region','landmarks','changed','shared','dependents','components'))
+    report = {} if compact else dict(scene=scene.name, frame=scene.frame_current, objects=len(scene.objects),
+                  types=Counter(o.type for o in scene.objects),collections=len(scene.collection.children_recursive),
                   camera=cam.name if cam else None,
                   render=dict(engine=r.engine,width=r.resolution_x,height=r.resolution_y,
                               percent=r.resolution_percentage,fps=r.fps/r.fps_base,
                               start=scene.frame_start,end=scene.frame_end))
-    if 'find' in options:
-        report['matches'] = [dict(name=o.name,type=o.type,viewport=o.visible_get(),hideRender=o.hide_render)
+    if 'find' in options and not options.get('changed'):
+        report['matches'] = [_details(o,['name',*fields] if fields else ['name','type','viewport','hideRender'])
                              for o in find(options['find'])]
     if 'object' in options or options.get('camera'):
         o = scene.objects[options['object']] if 'object' in options else cam
         if not o:
             raise ValueError('No active camera')
-        report['object'] = _details(o)
-        if o.type == 'CAMERA':
-            report['object']['lens'] = o.evaluated_get(_b.context.evaluated_depsgraph_get()).data.lens
+        report['object'] = _details(o,fields)
+    if 'at' in options or 'region' in options or 'landmarks' in options:
+        if not cam or cam.type!='CAMERA':
+            raise ValueError('Expected camera')
+        with _resolution(scene,options.get('size')) as size:
+            cam = cam.evaluated_get(_b.context.evaluated_depsgraph_get())
+            report['size'] = size
+            if 'at' in options:
+                hit = report['hit'] = _picker(cam,size)(*map(int,options['at'].split(',')))
+                if fields and hit:
+                    hit.update(_details(scene.objects[hit['name']],fields))
+            if 'region' in options:
+                report['region'] = _region_hits(cam,size,options['region'],fields)
+            if 'landmarks' in options:
+                names = options['landmarks'].split(',')
+                report['landmarks'] = dict(zip(names,landmarks(cam,[scene.objects[n] for n in names],size)))
+    if options.get('changed'):
+        from fnmatch import fnmatchcase
+        pattern = options.get('find','*').casefold()
+        report['changed'] = {k:[name for name in names if fnmatchcase(name.casefold(),pattern)]
+                             for k,names in changed.items()}
+    if options.get('shared'):
+        users = defaultdict(set)
+        for o in scene.objects:
+            for slot in o.material_slots:
+                if slot.material:
+                    users[slot.name].add(o.name)
+        report['shared'] = {m:sorted(objects) for m,objects in users.items() if len(objects)>1}
+    if 'dependents' in options:
+        target = scene.objects[options['dependents']]
+        report['dependents'] = [dict(rel,object=o.name) for o in scene.objects for rel in _relations(o)
+                                if rel['object']==target.name]
+    if options.get('components'):
+        report['components'] = {n:dict(deps=c['deps'],ids=list(c['ids'].values())) for n,c in _components().items()}
     return report
-
-
-_dest, _args = sys.argv[-2:]
-with open(_dest,'x') as _stream:
-    json.dump(_report(json.loads(_args)),_stream,allow_nan=False)
