@@ -7,6 +7,23 @@ def _animation(owner):
             for c in _channels(owner)] if owner else []
 
 
+def _clips(owner):
+    ad = owner.animation_data
+    if not ad:
+        return []
+    return [dict(track=t.name,action=s.action.name,start=s.frame_start,end=s.frame_end,
+                 repeat=s.repeat,blendIn=s.blend_in,blendOut=s.blend_out,
+                 muted=t.mute or s.mute or not ad.use_nla)
+            for t in ad.nla_tracks for s in t.strips if s.action]
+
+
+def _bones(obj):
+    return [dict(name=b.name,parent=b.parent.name if b.parent else None,
+                 head=list(obj.matrix_world @ b.head),tail=list(obj.matrix_world @ b.tail),
+                 deform=b.bone.use_deform,constraints=[c.type for c in b.constraints])
+            for b in obj.pose.bones] if obj.pose else []
+
+
 def _bounds(o):
     try:
         b = bbox(o)
@@ -22,7 +39,20 @@ def _keys(o):
 
 
 def _custom(owner):
-    return {k:v for k,v in owner.items() if not k.startswith('_') and isinstance(v,(int,float,bool,str))}
+    items = _node_inputs(owner) if isinstance(owner,_b.types.NodesModifier) else owner.items()
+    return {k:v for k,v in items if not k.startswith('_') and isinstance(v,(int,float,bool,str))}
+
+
+def _node_inputs(mod):
+    if not hasattr(mod,'properties'):
+        yield from mod.items()
+    elif mod.node_group:
+        inputs = mod.properties.inputs
+        for socket in mod.node_group.interface.items_tree:
+            if socket.item_type=='SOCKET' and socket.in_out=='INPUT':
+                item = getattr(inputs,socket.identifier,None)
+                if hasattr(item,'value'):
+                    yield socket.identifier,item.value
 
 
 def _parameters(o):
@@ -58,11 +88,34 @@ def _relations(o):
                     if target:
                         yield dict(object=target.name,via=prop,name=item.name,property=p.identifier)
             if prop=='modifier' and item.type=='NODES':
-                for key,value in item.items():
+                for key,value in _node_inputs(item):
                     if isinstance(value,_b.types.Object):
                         yield dict(object=value.name,via=prop,name=item.name,property=key)
+                if item.node_group:
+                    for n in item.node_group.nodes:
+                        if n.type=='OBJECT_INFO' and not n.inputs['Object'].is_linked:
+                            target = n.inputs['Object'].default_value
+                            if target:
+                                yield dict(object=target.name,via=prop,name=item.name,property=n.name)
     if o.type=='CAMERA' and o.data.dof.focus_object:
         yield dict(object=o.data.dof.focus_object.name,via='focus')
+
+
+def _instance_count(o,evaluated):
+    # Geometry Nodes stores one point per direct placement. The dependency
+    # graph flattens nested batches under the same parent.
+    nodes = any(m.type=='NODES' for m in o.modifiers)
+    if nodes and hasattr(evaluated,'evaluated_geometry'):
+        geometry = evaluated.evaluated_geometry()
+        points = geometry.instances_pointcloud()
+        if points is not None:
+            return len(points.points)
+    # Blender pads unused persistent ID slots with INT_MAX. Collection
+    # instances use one slot per level, Geometry Nodes placements use two.
+    depth = 2 if nodes else 1
+    return sum(1 for i in _b.context.evaluated_depsgraph_get().object_instances
+               if i.is_instance and i.parent and i.parent.original==o
+               and i.persistent_id[depth]==0x7fffffff)
 
 
 def _details(o,fields=None):
@@ -87,6 +140,8 @@ def _details(o,fields=None):
         values['lens'] = lambda:evaluated.data.lens
     if fields is not None:
         values.update(parameters=lambda:_parameters(o),dependencies=lambda:list(_relations(o)),custom=lambda:_custom(o))
+        values.update(bones=lambda:_bones(evaluated),clips=lambda:_clips(o),
+                      instanceCount=lambda:_instance_count(o,evaluated))
         invalid = set(fields)-values.keys()
         if invalid:
             raise ValueError('Unknown field for '+o.name+': '+', '.join(sorted(invalid)))

@@ -1,0 +1,312 @@
+// Finch, a station courier. Factory scene, Z up, facing -Y.
+// Frame 1 is the construction pose. One stride occupies frames 2 through 26.
+py {
+    import bpy
+    from math import sin, cos, pi, atan2, acos, sqrt
+}
+scene=bpy.context.scene
+scene.frame_set(1)
+scene.frame_start=2
+scene.frame_end=97
+scene.render.fps=24
+scene.render.resolution_x=192
+scene.render.resolution_y=192
+scene.render.resolution_percentage=100
+lookup("Cube").hide_render=True
+lookup("Light").hide_render=True
+lookup("Cube").hide_set(True)
+lookup("Light").hide_set(True)
+
+fn finish(obj,mat) {
+    assign(smooth(obj),mat)
+    return obj
+}
+fn orb(name,at,r,mat) {
+    return finish(ellipsoid(r,at,segments:24,name:name),mat)
+}
+fn piece(obj,mat,joint) {
+    return attach(finish(obj,mat),lookup("Finch"),joint)
+}
+fn detail(name,at,r,mat,joint) {
+    return attach(orb(name,at,r,mat),lookup("Finch"),joint)
+}
+fn stroke(points,r,mat,joint) {
+    return piece(tube(spline(points),r,segments:8,resolution:16),mat,joint)
+}
+fn badge(at,dims,mat,joint) {
+    o=box(dims[0],dims[1],dims[2])
+    o.location=at
+    bevel(o,min(dims)*.22)
+    assign(o,mat)
+    return attach(o,lookup("Finch"),joint)
+}
+
+// Two equal leg segments solve a planted stance followed by a lifted return.
+fn bob(t) { return -.006-.043*cos(2*pi*t)**2 }
+fn legAngles(t) {
+    y=-.245*cos(2*pi*t)
+    h=.83+bob(t)-.105*max(0,-sin(2*pi*t))**2
+    bend=acos(clamp(sqrt(y*y+h*h)/.83))
+    pitch=atan2(y,h)
+    return (pitch-bend,2*bend,-pitch-bend)
+}
+fn stride(c,rig,side,phase) {
+    for i,part in enumerate(["Thigh","Shin","Foot"]) {
+        fn turn(t) { return legAngles(t+phase)[i] }
+        bakeTrack(c,rig,part+side,"rotation_euler.x",turn)
+    }
+    fn pump(t) { return 22deg*cos(2*pi*(t+phase)) }
+    fn curl(t) { return -16deg-8deg*cos(2*pi*(t+phase)) }
+    bakeTrack(c,rig,"Arm"+side,"rotation_euler.x",pump)
+    bakeTrack(c,rig,"Elbow"+side,"rotation_euler.x",curl)
+}
+
+component skeleton {
+    rig=armature("Finch")
+    root=bone(rig,"Hips",(0,0,.98),(0,0,1.15))
+    bone(rig,"Chest",(0,0,1.15),(0,0,1.46),parent:root,connected:True)
+    bone(rig,"Head",(0,0,1.46),(0,0,1.99),parent:"Chest",connected:True)
+    hip=bone(rig,"Thigh.L",(.12,0,.98),(.12,0,.565),parent:root)
+    shin=bone(rig,"Shin.L",(.12,0,.565),(.12,0,.15),parent:hip,connected:True)
+    bone(rig,"Foot.L",(.12,0,.15),(.12,0,.03),parent:shin,connected:True)
+    arm=bone(rig,"Arm.L",(.238,0,1.395),(.318,0,1.16),parent:"Chest")
+    bone(rig,"Elbow.L",(.318,0,1.16),(.35,0,.93),parent:arm,connected:True)
+    mirrorBones(rig)
+    walk=clip("Platform walk",24,loop:True)
+    stride(walk,rig,".L",0)
+    stride(walk,rig,".R",.5)
+    bakeTrack(walk,rig,"Hips","location.y",bob)
+    fn sway(t) { return 6deg*sin(2*pi*t) }
+    fn glance(t) { return -4deg*sin(2*pi*t) }
+    bakeTrack(walk,rig,"Chest","rotation_euler.y",sway)
+    bakeTrack(walk,rig,"Head","rotation_euler.y",glance)
+    play(rig,walk,start:2,repeat:4)
+}
+
+component suit(skeleton) {
+    rig=lookup("Finch")
+    canvas=toon(#f98436,shadow:#a33727,steps:4)
+    seam=toon(#ffe490,shadow:#d28836)
+    cloth=toon(#344566,shadow:#161932)
+    trim=toon(#fff5dc,shadow:#c68f73)
+    leather=toon(#703d39,shadow:#311e32)
+    brass=toon(#ffcd68,shadow:#994023)
+    skin=toon(#ffc290,shadow:#be604a)
+    body=loftSurface([(.89,.198,.14),(1.01,.19,.133),(1.14,.154,.102),
+        (1.31,.193,.136),(1.404,.226,.124),(1.47,.084,.08)])
+    base=finish(grid(40,30,body,wrap:True,name:"Tunic"),cloth)
+    fn lower(v) { return v.co.z<1.17 }
+    fn upper(v) { return v.co.z>=1.17 }
+    region(base,"Hips",lower)
+    region(base,"Chest",upper)
+    bind(base,rig,weights:"existing")
+    shell=offsetSurface(body,2cm)
+    fn openFront(u,v) { return shell((u+.75)%1,v) }
+    fn hem(u) { return .018+.10*cos(2*pi*u)**2 }
+    panel=surfacePatch(openFront,u:(.042,.958),v:(hem,.995))
+    jacket=finish(grid(42,32,panel,name:"Flight jacket"),canvas)
+    transferWeights(base,jacket)
+    bind(jacket,rig,weights:"existing")
+    solidify(jacket,7mm)
+    piece(loft([(1.018,.23,.173),(1.084,.221,.167)],name:"Belt"),leather,"Hips")
+    pack=badge((0,.189,1.27),(.31,.181,.322),leather,"Chest")
+    pack.name="Dispatch bag"
+    badge((0,.235,1.35),(.326,.115,.14),seam,"Chest")
+    badge((0,.292,1.295),(.055,.022,.16),leather,"Chest")
+    badge((0,.308,1.257),(.066,.015,.047),brass,"Chest")
+    badge((0,-.172,1.05),(.115,.035,.08),brass,"Hips")
+    badge((0,-.195,1.05),(.058,.015,.043),cloth,"Hips")
+    badge((-.173,-.132,1.02),(.11,.067,.14),leather,"Hips")
+    badge((-.173,-.169,1.05),(.108,.018,.043),brass,"Hips")
+    detail("Neck",(0,0,1.49),(.084,.08,.145),skin,"Chest")
+    detail("Scarf",(0,0,1.457),(.19,.16,.083),trim,"Chest")
+    detail("Knot",(-.128,-.11,1.46),(.071,.066,.062),seam,"Chest")
+    badge((.099,-.146,1.31),(.078,.015,.042),trim,"Chest")
+    badge((.099,-.155,1.31),(.042,.008,.015),cloth,"Chest")
+
+    for sign,side in [(1,".L"),(-1,".R")] {
+        x=.12*sign
+        thigh="Thigh"+side
+        shin="Shin"+side
+        foot="Foot"+side
+        arm="Arm"+side
+        elbow="Elbow"+side
+        leg=loft([(.23,.071,.07),(.43,.09,.09),(.54,.082,.085),
+            (.59,.084,.088),(.76,.104,.113),(.92,.115,.127),(1,.08,.10)],name:"Leg"+side)
+        leg.location.x=x
+        finish(leg,cloth)
+        fn above(v) { return v.co.z>.565 }
+        fn below(v) { return v.co.z<=.565 }
+        region(leg,thigh,above)
+        region(leg,shin,below)
+        bind(leg,rig,weights:"existing")
+        detail("Knee"+side,(x,-.067,.565),(.068,.043,.069),leather,shin)
+        detail("Stripe"+side,(x,-.107,.565),(.038,.006,.012),seam,shin)
+        cuff=loft([(.145,.088,.09),(.28,.099,.099),(.31,.104,.104)])
+        cuff.location.x=x
+        piece(cuff,leather,shin)
+        band=loft([(.266,.105,.105),(.302,.106,.106)])
+        band.location.x=x
+        piece(band,canvas,shin)
+        sole=extrude(roundedRect(.201,.342,.067),.043,name:"Sole"+side)
+        sole.location=(x,-.068,.004)
+        bevel(sole,.009)
+        assign(sole,cloth)
+        attach(sole,rig,foot)
+        detail("Boot"+side,(x,-.063,.097),(.099,.17,.076),leather,foot)
+        detail("Heel"+side,(x,.001,.139),(.096,.104,.093),leather,foot)
+        detail("Toe"+side,(x,-.17,.091),(.093,.069,.052),canvas,foot)
+        sleeve=loft([(.318*sign,0,1.16,.073,.072),(.31*sign,0,1.22,.08,.079),
+            (.26*sign,0,1.37,.091,.096),(.236*sign,0,1.44,.078,.078),
+            (.225*sign,0,1.466,.042,.044)],name:"Sleeve"+side)
+        piece(sleeve,canvas,arm)
+        detail("Patch"+side,(.345*sign,-.026,1.325),(.019,.054,.059),trim,arm)
+        detail("Elbow"+side,(.318*sign,0,1.166),(.073,.078,.078),cloth,elbow)
+        detail("Glove"+side,(.342*sign,-.006,1.053),(.071,.079,.126),leather,elbow)
+        detail("Cuff"+side,(.34*sign,0,1.106),(.081,.085,.041),seam,elbow)
+        detail("Fist"+side,(.35*sign,-.031,.943),(.065,.078,.084),leather,elbow)
+        detail("Thumb"+side,(.312*sign,-.088,.963),(.035,.035,.056),leather,elbow)
+    }
+}
+
+component face(skeleton) {
+    skin=toon(#ffd8ad,shadow:#cc7959,steps:5)
+    warm=toon(#f39275,shadow:#d46052)
+    ink=toon(#3a1e31,shadow:#180f26)
+    white=toon(#fff8e3,shadow:#ffdbbc)
+    eyes=toon(#37cfc2,shadow:#154360)
+    head=loft([(1.514,.054,.084),(1.54,.127,.157),(1.60,.215,.212),
+        (1.69,.266,.246),(1.80,.279,.25),(1.92,.267,.235),(2.02,.178,.162),
+        (2.065,.049,.038)],resolution:48,name:"Face")
+    piece(head,skin,"Head")
+    subdiv(head,2)
+    for sign in [-1,1] {
+        detail("Ear",(.265*sign,.003,1.70),(.061,.05,.075),skin,"Head")
+        detail("Blush",(.175*sign,-.181,1.672),(.042,.013,.014),warm,"Head")
+        detail("Lash",(.112*sign,-.23,1.758),(.064,.024,.082),ink,"Head")
+        detail("Eye",(.112*sign,-.237,1.753),(.058,.026,.073),white,"Head")
+        detail("Iris",(.107*sign,-.259,1.754),(.038,.013,.058),eyes,"Head")
+        detail("Pupil",(.106*sign,-.269,1.763),(.027,.008,.042),ink,"Head")
+        detail("Glint",(.106*sign-.011,-.276,1.786),(.012,.005,.014),white,"Head")
+        detail("Spark",(.106*sign+.013,-.274,1.742),(.005,.004,.005),white,"Head")
+        stroke([(.062*sign,-.242,1.868),(.113*sign,-.222,1.881),
+            (.164*sign,-.197,1.867)],.009,ink,"Head")
+    }
+    detail("Nose",(0,-.246,1.691),(.023,.021,.018),skin,"Head")
+    stroke([(-.05,-.223,1.635),(0,-.229,1.62),(.05,-.223,1.635)],.005,ink,"Head")
+}
+
+component hair(skeleton) {
+    cocoa=toon(#713343,shadow:#29182f,steps:4)
+    cherry=toon(#a34b40,shadow:#461d31,steps:4)
+    copper=toon(#e67b4c,shadow:#7e2d32,steps:4)
+    brass=toon(#ffca61,shadow:#96532c)
+    band=toon(#59333a,shadow:#25192a)
+    glass=toon(#51d7cc,shadow:#103455,steps:4)
+    gleam=toon(#f2fff4,shadow:#95f3f4)
+    detail("Bob",(0,.087,1.805),(.328,.266,.339),cocoa,"Head")
+    detail("Crown",(0,.009,1.978),(.307,.282,.18),cherry,"Head")
+    taper=profile([(0,.28),(.3,1),(.68,.84),(1,0)])
+    fn lock(guide,w,d,mat,axis,turn) {
+        o=sweep(spline(guide),ellipse(w,d,12),scale:taper,twist:turn,axis:axis,resolution:20,name:"Lock")
+        return piece(o,mat,"Head")
+    }
+    for i in range(11) {
+        a=.02+(.96*pi)*i/10
+        x=cos(a)
+        y=sin(a)
+        lock([(.05*x,.03+.05*y,2.125),(.267*x,.07+.225*y,2),
+            (.321*x,.066+.266*y,1.79),(.29*x,.062+.25*y,1.59),
+            (.34*x,.108+.21*y,1.487+.044*cos(5*a))],.085,.047,[cherry,cocoa,cherry][i%3],(-y,x,0),.2)
+    }
+    for s in [-1,1] {
+        lock([(.07*s,-.073,2.092),(.245*s,-.132,1.991),(.282*s,-.142,1.763),
+            (.24*s,-.13,1.592),(.295*s,-.117,1.531)],.087,.041,cherry,(0,1,0),.53*s)
+        lock([(.12*s,-.152,2.04),(.23*s,-.189,1.939),(.252*s,-.177,1.751),
+            (.211*s,-.167,1.627)],.044,.024,copper,(0,1,0),.72*s)
+    }
+    for i in range(5) {
+        x=(i-2)*.092
+        y=-.26+.068*(i-2)**2/4
+        lock([(.045,-.083,2.094),(.45*x+.035,y+.037,2.016),
+            (x+.01,y-.011,1.936),(x-.043,y-.005,1.84+.025*cos(3*i))],
+            .072,.036,[cherry,cocoa,cherry,cherry,cocoa][i],(1,0,0),-.19)
+    }
+    // Twin brass goggles and a tiny aerial.
+    detail("Bridge",(0,-.252,2.023),(.064,.028,.02),band,"Head")
+    for s in [-1,1] {
+        x=.129*s
+        detail("Goggle",(x,-.224,2.026),(.119,.073,.104),band,"Head")
+        detail("Rim",(x,-.264,2.031),(.109,.05,.096),brass,"Head")
+        detail("Lens",(x,-.28,2.034),(.092,.048,.079),glass,"Head")
+        detail("Shine",(x-.026,-.323,2.058),(.027,.004,.014),gleam,"Head")
+        stroke([(.211*s,-.207,2.021),(.294*s,-.125,1.986),
+            (.321*s,.026,1.93),(.288*s,.204,1.88)],.03,band,"Head")
+        detail("Radio",(.343*s,.005,1.729),(.055,.084,.101),band,"Head")
+        detail("Radio dial",(.374*s,.005,1.729),(.034,.069,.074),brass,"Head")
+    }
+    stroke([(-.354,.021,1.789),(-.4,.04,1.96)],.009,band,"Head")
+    detail("Aerial",(-.4,.04,1.96),(.023,.023,.023),copper,"Head")
+}
+
+component studio {
+    front=camera((0,-4.72,1.35),(0,0,1.09),lens:66)
+    front.name="Front"
+    side=camera((2.96,-3.68,1.58),(0,0,1.09),lens:66)
+    side.name="Quarter"
+    rear=camera((-3.26,3.42,1.55),(0,0,1.09),lens:66)
+    rear.name="Rear"
+    close=camera((.17,-2,1.82),(0,0,1.796),lens:74)
+    close.name="Detail"
+    light((-2,-3,4),160,type:"AREA",size:3,target:(0,0,1))
+    rimLight((1,2,3),(0,0,1),power:110,color:#90efff,size:2)
+    scene.camera=front
+}
+
+// Local shape coordinates are instanced. Place prototypes out of camera.
+component station {
+    fn glow(color,strength) {
+        m=material(#000000)
+        m.cycles.emission_sampling="NONE"
+        shader=findNode(m,"ShaderNodeBsdfPrincipled")
+        setInput(shader,"Emission Color",color)
+        setInput(shader,"Emission Strength",strength)
+        return m
+    }
+    fn beam(at,size,mat) {
+        o=box(size[0],size[1],size[2])
+        o.location=at
+        assign(o,mat)
+        return o
+    }
+    fn row(src,a,b,n,label) {
+        src.hide_render=True
+        src.hide_set(True)
+        o=alongPath(src,spline([a,b]),n,align:False,name:label)
+        return o
+    }
+    ice=glow(#56d6e2,1.6)
+    gold=glow(#ffb653,1.4)
+    steel=toon(#315371,shadow:#142243)
+    navy=toon(#172747,shadow:#121831)
+    deck=material(#394a6c,rough:.075,metallic:.48)
+    beam((0,4,-.06),(5,29,.12),deck)
+    sky=glow(#000000,.82)
+    fade=gradient(sky,[(0,#e79b83),(.28,#8495cc),(.46,#397db1),(.83,#113263),(1,#091633)])
+    link(fade,"Color",findNode(sky,"ShaderNodeBsdfPrincipled"),"Emission Color")
+    assign(revolve([(18,-5),(18,13)],caps:False,resolution:48,name:"Sky"),sky)
+    for s in [-1,1] {
+        beam((s*2.39,4,.108),(.41,29,.23),navy)
+        beam((s*2.2,4,.228),(.045,29,.02),ice)
+        beam((s*1.42,4,.001),(.037,28,.005),gold)
+        beam((s*1.51,4,.001),(.017,28,.005),steel)
+        row(beam((0,0,0),(.21,.12,3.9),steel),(s*2.43,3,1.94),(s*2.43,15,1.94),9,"Pylons")
+        row(beam((0,0,0),(.034,.086,1.23),ice),(s*2.317,3,2.48),(s*2.317,15,2.48),9,"Windows")
+        row(beam((0,0,0),(.125,.32,.006),ice),(s*1.81,-5,.006),(s*1.81,13,.006),19,"Markers")
+    }
+    row(beam((0,0,0),(5,.18,.18),navy),(0,3,3.8),(0,15,3.8),9,"Rafters")
+    row(beam((0,0,0),(2,.19,.055),ice),(0,3,3.69),(0,15,3.69),9,"Light strips")
+    row(beam((0,0,0),(4.5,.012,.003),navy),(0,-5.5,.002),(0,13.5,.002),20,"Deck panels")
+    lamp=light((0,-.5,4.2),220,type:"AREA",size:2.1,target:(0,0,0))
+    lamp.name="Overhead"
+}

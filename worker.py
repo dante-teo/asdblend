@@ -38,9 +38,14 @@ def camera_parameters(o):
                 d.dof.aperture_fstop,d.dof.focus_object.name if d.dof.focus_object else None)
 
 
-def snapshot():
+def snapshot(across_load=False):
     """Small per-object signature. Depsgraph notifications cover ID content."""
-    return {o.name: (o.session_uid, o.data.session_uid if o.data else None,
+    def identity(o):
+        # Loading a .blend assigns fresh session IDs even to unchanged objects.
+        if across_load:
+            return o.type, o.data.name if o.data else None
+        return o.session_uid, o.data.session_uid if o.data else None
+    return {o.name: (identity(o),
                      tuple(tuple(row) for row in o.matrix_world), o.hide_render, o.hide_viewport,
                      runtime['_custom'](o),camera_parameters(o),
                      tuple(s.name for s in o.material_slots))
@@ -48,9 +53,16 @@ def snapshot():
 
 
 @contextlib.contextmanager
-def changes(state):
+def changes(state, reset=None):
     bpy.context.view_layer.update()
-    before = snapshot()
+    before = snapshot(reset is not None)
+    recreated = set()
+    if reset is not None:
+        restore_copy(state,reset)
+        # A name absent from the baseline but present on both sides of the
+        # edit represents a replacement, even when its transform is identical.
+        recreated = before.keys() - set(bpy.context.scene.objects.keys())
+    # Blender clears transient handlers on load. Subscribe after the reset.
     touched = set()
     def record(scene, graph):
         for update in graph.updates:
@@ -66,7 +78,7 @@ def changes(state):
         finally:
             if record in handlers:
                 handlers.remove(record)
-        after = snapshot()
+        after = snapshot(reset is not None)
         modified = set()
         for o in bpy.context.scene.objects:
             if o.name not in before:
@@ -77,7 +89,8 @@ def changes(state):
             for slot in o.material_slots:
                 if slot.material:
                     refs.extend((slot.material,slot.material.node_tree))
-            if before[o.name] != after[o.name] or any(r and r.session_uid in touched for r in refs):
+            if (o.name in recreated or before[o.name] != after[o.name]
+                    or any(r and r.session_uid in touched for r in refs)):
                 modified.add(o.name)
         state['changed'] = dict(added=sorted(after.keys()-before.keys()),
                                 removed=sorted(before.keys()-after.keys()),modified=sorted(modified))
@@ -176,10 +189,20 @@ def execute(job, state):
     env = helpers.copy() if job['usesRuntime'] else {}
     env.update(__name__='__main__',__file__=job['file'])
     with edit_scope(job,state) as (generated,backup):
+        watch = state.get('watch')
+        reset = None
+        if watch:
+            # Plain scripts may freely create objects. Replaying them on the
+            # last result would accumulate copies. Also reset on removal of
+            # a component, since an ordinary exec preserves omitted blocks.
+            old = watch.get('components')
+            if old is not None and (not old or not set(old)<=set(job['components'])):
+                reset = watch['base']
         if job['components']:
             target = options.get('component')
-            env['__asdb_options__'] = dict(targets=[target] if target else [],backup=backup)
-        with changes(state):
+            env['__asdb_options__'] = dict(targets=[target] if target else [],backup=backup,
+                                           explain=options.get('explain'))
+        with changes(state,reset):
             exec(compile(job['code'],generated,'exec'),env)
         # Don't dump thousands of names into every agent turn. The complete
         # list remains available from inspect --changed until the next edit.
@@ -199,7 +222,27 @@ def execute(job, state):
         if 'output' in options:
             export_copy(options['output'])
             result['saved'] = options['output']
+        if watch:
+            watch['components'] = job['components']
+            result['revision'] = job['revision']
         return result
+
+
+def restore_copy(state,source):
+    # Keep the original available for repeated resets and checkpoint comparisons.
+    working = source.with_name(uuid4().hex+'.blend')
+    try:
+        shutil.copyfile(source,working)
+        restore(state,working,temporary=True)
+    finally:
+        if working != state.get('recovery'):
+            working.unlink(missing_ok=True)
+
+
+def end_watch(state):
+    watch = state.pop('watch',None)
+    if watch:
+        watch['base'].unlink(missing_ok=True)
 
 
 def status(state):
@@ -207,9 +250,29 @@ def status(state):
                 scene=bpy.context.scene.name,checkpoints=list(state['checkpoints']))
 
 
+class WatchSuperseded(Exception):
+    pass
+
+
 def command(job, state):
     cmd, opt = job['command'], job['options']
     checkpoints = state['checkpoints']
+    if cmd=='beginWatch':
+        base = state['dir'] / (uuid4().hex+'.blend')
+        with contextlib.redirect_stdout(io.StringIO()):
+            runtime['save'](str(base))
+        end_watch(state)
+        state['watch'] = dict(base=base,token=job['watch'])
+        return dict(status(state),watching=job['file'])
+    if 'watch' in job:
+        if state.get('watch',{}).get('token')!=job['watch']:
+            raise WatchSuperseded('Watch superseded by another edit or watcher')
+        if cmd=='endWatch':
+            end_watch(state)
+            return dict(watchEnded=True)
+    elif cmd in ('rollback','exec'):
+        # An older watcher must never restore its baseline over a manual edit.
+        end_watch(state)
     if cmd == 'status':
         return status(state)
     if cmd == 'stop':
@@ -232,16 +295,7 @@ def command(job, state):
         return execute(job,state)
     if cmd == 'rollback':
         name = job.get('arg') or next(reversed(checkpoints),None)
-        # Keep the checkpoint appendable for compare --before after rollback.
-        # A sibling copy preserves paths relative to the checkpoint.
-        source = checkpoint(state,name)[0]
-        working = source.with_name(uuid4().hex+'.blend')
-        try:
-            shutil.copyfile(source,working)
-            restore(state,working,temporary=True)
-        finally:
-            if working != state.get('recovery'):
-                working.unlink(missing_ok=True)
+        restore_copy(state,checkpoint(state,name)[0])
         return dict(restored=name)
     if 'frame' in opt:
         scene = bpy.context.scene
@@ -301,6 +355,8 @@ def reply(job,state):
         try:
             message = dict(data=command(job,state))
             json.dumps(message,allow_nan=False)
+        except WatchSuperseded as exc:
+            message = dict(error=str(exc),superseded=True)
         except BaseException as exc:
             message = dict(error=str(exc) or type(exc).__name__)
     return dict(message,stdout=out.getvalue(),stderr=err.getvalue())

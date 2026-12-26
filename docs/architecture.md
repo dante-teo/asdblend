@@ -10,6 +10,12 @@ Add a helper first in py, move to a sibling module and import normally. For dist
 
 The CLI loads inspection.py and review.py through worker.py for both one-shot reports and live requests. Standalone compilation excludes these files. Categories come from section comments in runtime.py. After building, run `node scripts/api.mjs` to regenerate the reference from `asdblend api --json`.
 
+## Procedural operations
+
+Profiles, paths and surfaces are callables, sections are XY sequences, and authored meshes, materials, armatures and Actions use native Blender types. No new grammar, object bridge or compiler dispatch is needed. The agent can prototype an operation in a Python block or locally imported module before extracting a reusable helper. Scene-specific proportions, attachment points and gait math live in the example. Intent search in src/api.ts ranks runtime signatures, descriptions and a small local keyword index.
+
+Standalone scripts embed all helpers so imports, closures and dynamic lookups work without a module loader. This increases the generated size for even a short mixed script. The 0.4 additions preserve public input bindings already supplied by hosts calling Python `exec`. As with any Python module, assigning a helper name in a script can shadow it. Use unique variable names. Live workers keep helper globals separate from each fresh edit namespace. Pure Python and `--no-lib` builds skip injection.
+
 ## Optional live worker
 
 src/session.ts starts a detached, background Blender. A per-user and per-directory name identifies a private request directory with owner and permission checks on POSIX. Each client writes a uniquely named JSON job and renames it into the inbox when complete. The main thread in worker.py consumes one job at a time. It publishes responses by the same rename protocol. One-shot reports and sessions share the Blender launcher arguments. The CLI validates review options before dispatch. The worker acknowledges a successful stop in its reply before the client removes temporary state. There is no network listener. This is a trusted local code execution interface. The temporary directory provides isolation between ordinary local users, with no sandbox for a script running under your account.
@@ -26,4 +32,8 @@ For each view, `review.py` temporarily unbinds timeline cameras during rendering
 
 ### Component rebuilds
 
-The compiler lowers top-level components to zero-argument Python builders, checks and orders their declared edges and fingerprints emitted code plus shared setup. The runtime stores a registry in a scene custom property and opaque ownership identifiers on newly created local data. It follows prerequisites and invalidated consumers through a work queue, checks ownership and external users for the complete replacement set, then rebuilds in dependency order. Live replacement takes one recovery copy per dirty batch. A no-op does not write a snapshot. Component names are scoped to a scene. See [component boundaries](language.md#components).
+The compiler lowers top-level components to zero-argument Python builders, checks and orders their declared edges and fingerprints emitted code plus shared setup. The runtime stores a registry in a scene custom property and opaque ownership identifiers on newly created local data. It follows prerequisites and invalidated consumers through a work queue, checks ownership and external users for the complete replacement set, then rebuilds in dependency order. The same plan supplies the built, kept and skipped lists and the reasons shown by `--explain`. Live replacement takes one recovery copy per dirty batch. A no-op does not write a snapshot. Component names are scoped to a scene. See [component boundaries](language.md#components).
+
+### Watch ownership
+
+The foreground watcher in src/watch.ts serializes stable content changes through the ordinary exec path. The worker saves a private starting scene and issues exclusive editing access to one watch token. Another watch, a manual edit or rollback discards the token and its snapshot. The worker signals supersession explicitly so script output cannot be mistaken for a lost session. A stale token cannot replace the scene or stop the worker. Plain rebuilds and removals of previous component names restore a working copy inside the atomic edit boundary. On failure the pre-edit recovery copy still contains the last successful revision.

@@ -16,13 +16,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+
+import { compile } from "./compiler.js";
 
 const worker = fileURLToPath(new URL("../worker.py", import.meta.url));
 type Reply = {
   stopped?: boolean;
+  superseded?: boolean;
   data?: Record<string, unknown>;
   error?: string;
   stdout?: string;
@@ -60,12 +63,21 @@ function alive(pid: number) {
   }
 }
 
-function display(reply: Reply, json?: boolean) {
+export function display(
+  reply: Reply,
+  json?: boolean,
+  report?: (message: string) => void,
+) {
+  if (reply.error && json && report)
+    return report((reply.stdout ?? "") + (reply.stderr ?? "") + reply.error);
   if (reply.error || !json) {
     if (reply.stdout) process.stdout.write(reply.stdout);
     if (reply.stderr) process.stderr.write(reply.stderr);
   }
-  if (reply.error) throw Error(reply.error);
+  if (reply.error) {
+    if (report) return report(reply.error);
+    throw Error(reply.error);
+  }
   const data = reply.data ?? {};
   if (json)
     console.log(
@@ -129,12 +141,31 @@ export function printReport(
   }
 }
 
+export function compileEdit(file: string, source: string, options: Options) {
+  const compiled = compile(source, !options["no-lib"], true);
+  if (
+    options.component &&
+    !compiled.components.includes(String(options.component))
+  )
+    throw Error("Unknown component " + options.component);
+  return { ...compiled, file: resolve(file === "-" ? "stdin.asdb" : file) };
+}
+
 export async function session(
   command: string,
   options: Options,
   blender: string,
   payload: object = {},
 ) {
+  display(await request(command, options, blender, payload), !!options.json);
+}
+
+export async function request(
+  command: string,
+  options: Options,
+  blender: string,
+  payload: object = {},
+): Promise<Reply> {
   const name = String(options.session ?? "default");
   const dir = folder(name),
     ready = join(dir, "ready.json"),
@@ -183,8 +214,7 @@ export async function session(
       await delay(20);
     }
     child.unref();
-    if (command === "start")
-      return display({ data: readReady() }, !!options.json);
+    if (command === "start") return { data: readReady() };
   }
   if (!privateDir(dir) || !existsSync(ready)) {
     throw Error("No running session " + name + " here. Use session start.");
@@ -207,5 +237,5 @@ export async function session(
   if (reply.stopped) {
     rmSync(dir, { recursive: true, force: true });
   }
-  display(reply, !!options.json);
+  return reply;
 }

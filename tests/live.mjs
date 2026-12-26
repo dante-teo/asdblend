@@ -357,7 +357,16 @@ component trim { sphere() }
 component assembly(stage,trim) { cylinder(1,2) }
 component independent { plane(2,2) }`;
   live(() => {
-    const first = exec(graph, "--component", "stage");
+    const first = exec(graph, "--component", "stage", "--explain");
+    assert.deepEqual(first.diagnostics.independent, {
+      status: "skipped",
+      reasons: ["new"],
+    });
+    assert.deepEqual(first.diagnostics.assembly.reasons, [
+      "new",
+      "rebuilt stage",
+      "rebuilt trim",
+    ]);
     assert.deepEqual(first.built, ["stage", "trim", "assembly"]);
     assert.deepEqual(first.skipped, ["independent"]);
     assert.deepEqual(exec(graph, "--component", "trim").built, [

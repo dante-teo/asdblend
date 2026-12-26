@@ -37,6 +37,41 @@ asdblend exec edit.asdb --start --input scene.blend --atomic \
   --preview review.png --size 96 --output candidate.blend --stop
 ```
 
+## Watch a source file
+
+From the checkout, try the [courier](../examples/courier.asdb). Use a fresh PNG prefix and a trusted file. Run the first command in one terminal and the others in a second terminal in the same working directory.
+
+```sh
+asdblend watch examples/courier.asdb --session finch --start --explain \
+  --preview view.png --views Front,Quarter --size 96x96 --samples 2
+
+asdblend inspect --session finch --changed --json
+asdblend inspect --session finch --object Finch --fields clips,bones --frame 8
+asdblend session save candidate.blend --session finch
+```
+
+The first build writes `view.png`. Try changing the hair taper in the hair component. A successful second build writes `view-0002.png`. Press Ctrl-C to end the watcher. The session stays available until you run `asdblend session stop --session finch`. Use `--stop` with `--start` for a disposable session. Omit both to attach to an existing worker.
+
+- The watcher reads the named file every 120 ms and waits for two identical reads. Editor replacements work. It processes one build at a time and coalesces intermediate saves. Imported files are outside the watch. Restart to refresh cached modules.
+- Each stable change counts as a revision, including errors. `--json` writes one JSON object per event. Failed revisions go to stderr. A compile error leaves the scene alone. An execution or preview error restores the pre-edit scene. Fix the file and save again. Existing images and symlinks are never overwritten.
+- Plain scripts restart from the scene captured at watch startup. This prevents accumulating another copy of every object on each save. Consecutive component builds reuse clean blocks. Removing or renaming a block resets to the starting scene before applying the remaining file. Data already in that starting scene remains subject to ordinary component ownership rules.
+- A manual `exec`, rollback or another watcher invalidates this watcher's ability to restore a snapshot. It exits on its next write or cleanup. Inspection, checkpoints, comparison and saving a copy can run alongside it. Atomic recovery covers Blender scene data. Effects of trusted Python outside the scene persist.
+- Add `--explain` to `watch` or `exec` for per-component status and reasons, including requested blocks, missing data, changed inputs and rebuilt prerequisites. Built components also report the number of newly owned IDs and milliseconds spent in the builder and view layer update. Snapshot creation, inspection and rendering are excluded. With `--component`, a kept or skipped block can still have pending edits.
+
+### Read a watch change report
+
+The first revision compares against the opening scene. Each successful save after that compares against the scene visible just before the revision. Both the revision’s `changed` field and `inspect --changed` include objects removed when the watcher resets to the opening scene.
+
+For example, save each version of a plain script in a fresh session and wait for the revision to finish before saving again.
+
+| Script | Added | Removed | Modified |
+| --- | --- | --- | --- |
+| `box(1,1,1)` | `Box` | — | — |
+| `box(3,1,1)` | — | — | `Box` |
+| `sphere()` | `Sphere` | `Box` | — |
+
+A compile error leaves the previous report available. When execution or preview fails and the worker restores the pre-edit snapshot, the scene returns to its previous state and the report clears. Keep the successful revision events if you need a history.
+
 ## Session commands
 
 | Command | Effect |
@@ -72,11 +107,14 @@ Omit the file to inspect the live session. Supply a .blend for one-shot inspecti
 | What lies under a pixel? | `inspect --view Front --size 128x128 --at 64,64` |
 | Which objects occupy a rectangle? | `inspect --size 128x128 --region 40,40,48,32` |
 | Where are the two eye origins? | `inspect --size 128x128 --landmarks Eye,Eye.001` |
+| Where are the posed joints? | `inspect --object Finch --frame 8 --fields bones` |
+| Which NLA clips are scheduled? | `inspect --object Finch --fields clips` |
+| How many direct placements does this batch have? | `inspect --object Pylons --fields instanceCount,dependencies` |
 | Which components exist? | `inspect --components` |
 
-Use comma-separated field names. Object fields include `name`, `type`, `collections`, `parent`, `children`, `local`, `origin`, `matrixWorld`, `bounds`, `viewport`, `hideRender`, `materials`, `modifiers`, `constraints`, `data`, `dataObjects`, `animation`, `dataAnimation`, `keys`, `custom`, `parameters`, `dependencies` and camera `lens`. The CLI skips costly geometry scans when bounds are omitted. Parameters include transform, simple public custom properties, shape keys, modifier controls and editable shader input values. Dependencies cover direct parenting, object pointers on modifiers and constraints, Geometry Nodes object inputs and camera focus.
+Use comma-separated field names. Object fields include `name`, `type`, `collections`, `parent`, `children`, `local`, `origin`, `matrixWorld`, `bounds`, `viewport`, `hideRender`, `materials`, `modifiers`, `constraints`, `data`, `dataObjects`, `animation`, `dataAnimation`, `keys`, `custom`, `parameters`, `dependencies`, `bones`, `clips`, `instanceCount` and camera `lens`. Bones include evaluated head and tail positions in world space. Clips list top-level NLA Action strips. Instance counts include only direct placements. For example, three placements of a two-object batch count as three, excluding the six nested objects. The CLI skips costly geometry scans when bounds are omitted. Parameters include transform, simple public custom properties, shape keys, modifier controls and editable shader input values. Dependencies cover direct parenting, object pointers on modifiers and constraints, Geometry Nodes object inputs and camera focus.
 
-Change reports combine snapshots of common object fields with Blender update notifications. They describe added, removed and modified names since the start of the last exec. Exec returns at most 20 names per category and sets `truncated` and `changeCounts` for larger edits. Use `inspect --changed` for the full list or add `--find "Eye*"` to filter changed names. Rollback clears the report. Dependency updates can include related objects, and Python changes that do not notify Blender may be missed.
+Change reports combine snapshots of common object fields with Blender update notifications. They describe added, removed and modified names since the start of the last exec. See [watch change reports](#read-a-watch-change-report) for resets and recovery. Both `exec` and `watch` return at most 20 names per category and sets `truncated` and `changeCounts` for larger edits. Use `inspect --changed` for the full list or add `--find "Eye*"` to filter changed names. Rollback clears the report. Dependency updates can include related objects, and Python changes that do not notify Blender may be missed.
 
 Pixel coordinates start at the top left of the full frame. A point query casts through the pixel center. Region queries test a regular grid of up to 32 by 32 pixel centers and report sample counts by first hit. A very thin object may fall between samples. Rays use evaluated viewport surfaces and skip objects marked hidden from rendering or camera rays. Shader transparency, reflections, render-only modifiers and collection overrides can change what appears in the image. Use the same camera, size and frame for inspection and review. Add crop offsets to coordinates measured within a crop.
 

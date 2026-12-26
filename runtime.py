@@ -1190,6 +1190,1122 @@ def alignCamera(cam, points, pixels, size=None):
         raise
 
 
+# A host may run standalone Python with input bindings in exec(code, env).
+# New public helper names must not silently replace those inputs. Ordinary
+# assignments in the script still follow Python's normal shadowing rules.
+_host_inputs = {k:v for k,v in globals().items() if isinstance(k,str) and not k.startswith('_')}
+
+
+# Category: values
+def mix(a, b, t):
+    """Linear interpolation, including extrapolation. Return a scalar or a tuple for equal-length sequences. | p=mix((0,0,0),(1,2,3),.5)"""
+    if isinstance(a,(int,float)):
+        return a+(b-a)*t
+    return tuple(x+(y-x)*t for x,y in zip(a,b,strict=True))
+
+
+def clamp(x, low=0, high=1):
+    """Limit a finite scalar to the inclusive ordered range. | w=clamp(1.5)"""
+    if not low <= high or not all(map(_math.isfinite,(x,low,high))):
+        raise ValueError('Expected finite value and ordered limits')
+    return max(low,min(x,high))
+
+
+def remap(x, a, b, c, d):
+    """Map scalar x from [a,b] to [c,d] without clamping. Reversed ranges allowed. | degrees=remap(.25,0,1,-90,90)"""
+    if a == b:
+        raise ValueError('Empty input range')
+    return c+(x-a)*(d-c)/(b-a)
+
+
+def smoothstep(a, b, x):
+    """Cubic transition from 0 at a to 1 at b, clamped outside. Reversed edges allowed. | w=smoothstep(0,1,.3)"""
+    t = clamp(remap(x,a,b,0,1))
+    return t*t*(3-2*t)
+
+
+def profile(points, mode='smooth'):
+    """Return a scalar function through increasing (t,value) pairs. Shape-preserving cubic or linear interpolation, constant past endpoints. | width=profile([(0,.2),(.5,1),(1,0)])
+w=width(.7)"""
+    from bisect import bisect_right
+    pairs = list(points)
+    if len(pairs)<2 or mode not in ('smooth','linear'):
+        raise ValueError('Need two or more points and smooth or linear mode')
+    x,y = zip(*pairs,strict=True)
+    if not all(map(_math.isfinite,x+y)) or any(a>=b for a,b in zip(x,x[1:])):
+        raise ValueError('Expected finite increasing coordinates and finite values')
+    h = [b-a for a,b in zip(x,x[1:])]
+    d = [(b-a)/step for a,b,step in zip(y,y[1:],h)]
+    # Matching derivative at each knot. A sign change marks a local extremum.
+    slopes = [d[0]]
+    for i,(a,b) in enumerate(zip(d,d[1:])):
+        w1,w2 = 2*h[i+1]+h[i], h[i+1]+2*h[i]
+        slopes.append((w1+w2)/(w1/a+w2/b) if a*b>0 else 0)
+    slopes.append(d[-1])
+    def value(t):
+        if not _math.isfinite(t):
+            raise ValueError('Expected finite parameter')
+        if t<=x[0]:
+            return y[0]
+        if t>=x[-1]:
+            return y[-1]
+        i = bisect_right(x,t)-1
+        u = (t-x[i])/h[i]
+        a,b = y[i:i+2]
+        if mode=='linear':
+            return a+(b-a)*u
+        return a+(b-a)*u*u*(3-2*u)+h[i]*u*(1-u)*((1-u)*slopes[i]-u*slopes[i+1])
+    return value
+
+
+# Category: paths
+def _count(n, minimum):
+    if type(n)!=int or n<minimum:
+        raise ValueError(f'Expected integer count >= {minimum}')
+    return n
+
+
+def _parameter(t):
+    if not 0<=t<=1:
+        raise ValueError('Expected parameter in [0,1]')
+    return t
+
+
+def _direction(delta):
+    if not delta.length_squared or not all(map(_math.isfinite,delta)):
+        raise ValueError('Degenerate tangent, surface or direction')
+    return delta.normalized()
+
+
+def _arc_sample(evaluate, steps, closed):
+    # Invert a chord-length table, keeping the original interpolation curve.
+    from bisect import bisect_right
+    prev = evaluate(0)
+    lengths = [0.]
+    for i in range(1,steps+1):
+        p = evaluate(i/steps)
+        lengths.append(lengths[-1]+(p-prev).length)
+        prev = p
+    if not lengths[-1] or not _math.isfinite(lengths[-1]):
+        raise ValueError('Need a finite nonzero path length')
+    def at(t):
+        d = _parameter(t)*lengths[-1]
+        if t==0 or t==1:
+            return evaluate(t)
+        i = bisect_right(lengths,d)-1
+        u = (d-lengths[i])/(lengths[i+1]-lengths[i])
+        return evaluate((i+u)/steps)
+    at.length = lengths[-1]
+    at.closed = closed
+    return at
+
+
+def spline(points, closed=False, mode='smooth', samples=24):
+    """Return path(t) as XYZ Vector by normalized arc length, t in [0,1]. Centripetal Catmull-Rom with samples chords per span, or linear. Read path.length in BU and path.closed. Omit repeated closing point. | path=spline([(0,0,0),(.5,0,1),(1,0,1)])
+mid=path(.5)"""
+    p = [_xyz(v) for v in points]
+    _count(len(p),3 if closed else 2)
+    _count(samples,2)
+    if mode not in ('smooth','linear'):
+        raise ValueError('Expected smooth or linear mode')
+    n = len(p) if closed else len(p)-1
+    if any(p[i]==p[(i+1)%len(p)] for i in range(n)):
+        raise ValueError('Coincident adjacent control points')
+    if mode=='linear' or len(p)==2:
+        def point(t):
+            i = min(n-1,int(t*n))
+            return p[i].lerp(p[(i+1)%len(p)],t*n-i)
+        return _arc_sample(point,n,closed)
+    extended = [p[-1],*p,p[0],p[1]] if closed else [2*p[0]-p[1],*p,2*p[-1]-p[-2]]
+    spans = []
+    for i in range(n):
+        a,b,c,d = extended[i:i+4]
+        h,k,l = [_math.sqrt(v.length) for v in (b-a,c-b,d-c)]
+        m = k*((b-a)/h-(c-a)/(h+k)+(c-b)/k)
+        r = k*((c-b)/k-(d-b)/(k+l)+(d-c)/l)
+        spans.append((b,c,m,r))
+    def point(t):
+        i = min(n-1,int(t*n))
+        u = t*n-i
+        b,c,m,r = spans[i]
+        return b.lerp(c,u*u*(3-2*u))+((1-u)*m-u*r)*(u*(1-u))
+    return _arc_sample(point,n*samples,closed)
+
+
+def _path_steps(count, closed):
+    # On a loop the last sample connects back to the first.
+    _count(count,3 if closed else 2)
+    return count if closed else count-1
+
+
+def pathPoints(path, count):
+    """Sample a normalized path evenly in parameter space. spline uses distance. Closed paths omit the duplicate endpoint. Return XYZ Vectors. | pts=pathPoints(spline([(0,0,0),(1,2,0)]),12)"""
+    steps = _path_steps(count,getattr(path,'closed',False))
+    return [_xyz(path(i/steps)) for i in range(count)]
+
+
+def _derivative(sample, t, closed):
+    _parameter(t)
+    step = .0005
+    lo,hi = ((t-step)%1,(t+step)%1) if closed else (max(0,t-step),min(1,t+step))
+    return _direction(_xyz(sample(hi))-_xyz(sample(lo)))
+
+
+def tangentAt(sample, u, v=None, axis='u'):
+    """Return unit tangent Vector by finite difference on path(u) or surface(u,v) along u or v in [0,1]. | direction=tangentAt(spline([(0,0,0),(1,1,0)]),.5)"""
+    if v is None and axis=='u':
+        return _derivative(sample,u,getattr(sample,'closed',False))
+    if v is not None and axis=='u':
+        return _derivative(lambda t: sample(t,v),u,getattr(sample,'wrap',False))
+    if v is not None and axis=='v':
+        return _derivative(lambda t: sample(u,t),v,False)
+    raise ValueError('Expected path tangent or u/v surface tangent')
+
+
+# Category: surfaces
+def loftSurface(sections, mode='smooth'):
+    """Return wrapped surface(u,v) through ascending elliptical rings (z,rx,ry) or (x,y,z,rx,ry). u makes one turn from +X, v interpolates height from 0 to 1. | body=loftSurface([(0,.4,.3),(.5,.28,.2),(1,.4,.25)])
+torso=grid(32,16,body,wrap:True)"""
+    rows = [(0,0,*row) if len(row)==3 else tuple(row) for row in sections]
+    if len(rows)<2 or any(len(row)!=5 or min(row[3:])<=0 for row in rows):
+        raise ValueError('Expected two or more elliptical sections with positive radii')
+    channels = [profile([(row[2],row[i]) for row in rows],mode) for i in (0,1,3,4)]
+    z0,z1 = rows[0][2],rows[-1][2]
+    def at(u,v):
+        angle = _math.tau*_parameter(u)
+        z = z0+(z1-z0)*_parameter(v)
+        x,y,rx,ry = (f(z) for f in channels)
+        return _Vector((x+rx*_math.cos(angle),y+ry*_math.sin(angle),z))
+    at.wrap = True
+    return at
+
+
+def normalAt(surface, u, v):
+    """Return normalized surface tangent cross product (u cross v) as Vector, matching grid winding. Reject singularities. | n=normalAt(loftSurface([(0,1,1),(1,1,1)]),.25,.5)"""
+    return _direction(tangentAt(surface,u,v).cross(tangentAt(surface,u,v,'v')))
+
+
+def offsetAt(surface, u, v, distance):
+    """Return surface point displaced by signed normal distance in local BU. | p=offsetAt(loftSurface([(0,1,1),(1,1,1)]),0,.5,2cm)"""
+    if not _math.isfinite(distance):
+        raise ValueError('Expected finite offset')
+    return _xyz(surface(u,v))+normalAt(surface,u,v)*distance
+
+
+def offsetSurface(surface, distance):
+    """Return a parallel surface for clothing following body contours. Distance in local BU or distance(u,v). No collision correction. | body=loftSurface([(0,.4,.3),(1,.35,.28)])
+coat=grid(32,16,offsetSurface(body,2cm),wrap:True)"""
+    def at(u,v):
+        return offsetAt(surface,u,v,distance(u,v) if callable(distance) else distance)
+    at.wrap = getattr(surface,'wrap',False)
+    return at
+
+
+def surfacePatch(surface, u=(0,1), v=(0,1)):
+    """Return a sub-surface by mapping normalized coordinates into u and v ranges. Each v bound may be a function of remapped u, e.g. a jacket hem. | body=loftSurface([(0,1,1),(1,1,1)])
+panel=grid(16,12,surfacePatch(body,u:(.1,.6),v:(.2,.8)))"""
+    left,right = u
+    bottom,top = v
+    if not 0<=left<right<=1:
+        raise ValueError('Need increasing u limits in [0,1]')
+    def at(s,t):
+        x = left+(right-left)*_parameter(s)
+        low,high = (f(x) if callable(f) else f for f in (bottom,top))
+        if not 0<=low<high<=1:
+            raise ValueError('Need increasing v limits in [0,1]')
+        return _xyz(surface(x,low+(high-low)*_parameter(t)))
+    at.wrap = getattr(surface,'wrap',False) and (left,right)==(0,1)
+    return at
+
+# Category: sections
+def _turn(a,b,c):
+    return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+
+
+def _area2(loop):
+    return sum(a[0]*b[1]-a[1]*b[0] for a,b in zip(loop,loop[1:]+loop[:1]))
+
+
+def _intersects(a,b,c,d):
+    if any(max(a[i],b[i])<min(c[i],d[i]) or max(c[i],d[i])<min(a[i],b[i]) for i in (0,1)):
+        return False
+    return _turn(a,b,c)*_turn(a,b,d)<=0 and _turn(c,d,a)*_turn(c,d,b)<=0
+
+
+def polygon(points):
+    """Return a simple counterclockwise XY section in local BU, preserving the first point as seam. No closing duplicate. | tri=polygon([(0,0),(1,0),(.5,1)])"""
+    loop = tuple((x,y) for x,y in points)
+    n = len(loop)
+    if n<3 or not all(_math.isfinite(x) and _math.isfinite(y) for x,y in loop) or len(set(loop))!=n:
+        raise ValueError('Need three or more distinct finite XY points')
+    area = _area2(loop)
+    edges = list(zip(loop,loop[1:]+loop[:1]))
+    if not area or any(_intersects(a,b,c,d) for i,(a,b) in enumerate(edges)
+                       for c,d in edges[i+2:n-(i==0)]):
+        raise ValueError('Expected a simple polygon of nonzero area')
+    return loop if area>0 else (loop[0],*reversed(loop[1:]))
+
+
+def ellipse(rx, ry, resolution=24):
+    """Return counterclockwise XY section with positive radii in BU, starting on +X. | section=ellipse(2cm,5mm,12)"""
+    _count(resolution,3)
+    if not all(_math.isfinite(r) and r>0 for r in (rx,ry)):
+        raise ValueError('Expected positive finite radii')
+    return tuple((rx*_math.cos(_math.tau*i/resolution),ry*_math.sin(_math.tau*i/resolution))
+                 for i in range(resolution))
+
+
+def roundedRect(width, height, radius, segments=4):
+    """Return centered counterclockwise XY section in BU with segments per quarter-circle. | section=roundedRect(.6,.4,5cm)"""
+    _count(segments,1)
+    if not all(map(_math.isfinite,(width,height,radius))) or not 0<radius<=min(width,height)/2:
+        raise ValueError('Need positive radius fitting both dimensions')
+    x,y = width/2-radius,height/2-radius
+    points = []
+    for i,(cx,cy) in enumerate(((x,y),(-x,y),(-x,-y),(x,-y))):
+        # If one dimension is a diameter the neighboring arcs share an endpoint.
+        for j in range(segments+int(bool(x if i%2==0 else y))):
+            angle = (i+j/segments)*_math.pi/2
+            points.append((cx+radius*_math.cos(angle),cy+radius*_math.sin(angle)))
+    return tuple(points)
+
+
+def _inside(point,loop):
+    x,y = point
+    return sum((a[1]>y)!=(b[1]>y) and x<a[0]+(y-a[1])*(b[0]-a[0])/(b[1]-a[1])
+               for a,b in zip(loop,loop[1:]+loop[:1]))%2==1
+
+
+def extrude(shape, depth, holes=(), name='Extrusion'):
+    """Extrude a simple XY polygon from z=0 to positive depth in BU. Optional disjoint interior hole polygons. Return capped mesh Object. | plate=extrude(roundedRect(1,.5,.05),.1,holes:[ellipse(.1,.1)])"""
+    from mathutils.geometry import tessellate_polygon
+    if not _math.isfinite(depth) or depth<=0:
+        raise ValueError('Need positive finite extrusion depth')
+    loops = [polygon(shape)]
+    for hole in holes:
+        loop = polygon(hole)[::-1]
+        if (not _inside(loop[0],loops[0]) or
+            any(_inside(loop[0],old) or _inside(old[0],loop) for old in loops[1:]) or
+            any(_intersects(a,b,c,d) for old in loops for a,b in zip(old,old[1:]+old[:1])
+                for c,d in zip(loop,loop[1:]+loop[:1]))):
+            raise ValueError('Holes must be disjoint and strictly inside the outline')
+        loops.append(loop)
+    flat = [p for loop in loops for p in loop]
+    n = len(flat)
+    points = [(x,y,z) for z in (0,depth) for x,y in flat]
+    faces = []
+    start = 0
+    for loop in loops:
+        for j in range(len(loop)):
+            a,b = start+j,start+(j+1)%len(loop)
+            faces.append((a,b,b+n,a+n))
+        start += len(loop)
+    triangles = tessellate_polygon([list(map(_Vector,loop)) for loop in loops])
+    if len(triangles)!=n+2*len(loops)-4:
+        raise ValueError('Could not triangulate section')
+    for a,b,c in triangles:
+        area = _turn(flat[a],flat[b],flat[c])
+        if not area:
+            raise ValueError('Degenerate section triangle')
+        if area<0:
+            a,c = c,a
+        faces.extend(((c,b,a),(a+n,b+n,c+n)))
+    return mesh(points,faces,name=name)
+
+
+def _ring_mesh(rings, caps, name, closed=False, partial=False):
+    # A singleton ring represents a pole. Share its vertex across the fan.
+    points,rows,faces = [],[],[]
+    for ring in rings:
+        row = list(range(len(points),len(points)+len(ring)))
+        points.extend(ring)
+        rows.append(row)
+    for a,b in zip(rows,rows[1:]+rows[:int(closed)]):
+        if len(a)==len(b)==1:
+            raise ValueError('Adjacent poles have no surface')
+        for i in range(max(len(a),len(b))-int(partial)):
+            face = (a[i%len(a)],a[(i+1)%len(a)],b[(i+1)%len(b)],b[i%len(b)])
+            faces.append(tuple(dict.fromkeys(face)))
+    if caps and partial:
+        faces.extend(([row[0] for row in rows],[row[-1] for row in reversed(rows)]))
+    elif caps and not closed:
+        for row in (rows[0][::-1],rows[-1]):
+            if len(row)>1:
+                faces.append(row)
+    return mesh(points,faces,name=name)
+
+
+def bridge(loopA, loopB, caps=False, name='Bridge'):
+    """Bridge two equally sized closed XYZ loops in matching order with quads. First seam connects to first seam. Return mesh Object. | part=bridge([(0,0,0),(1,0,0),(0,1,0)],[(0,0,1),(1,0,1),(0,1,1)])"""
+    a,b = [[_xyz(p) for p in ring] for ring in (loopA,loopB)]
+    if len(a)!=len(b) or len(a)<3:
+        raise ValueError('Need equally sized loops with at least three points')
+    for row in (a,b):
+        if len(set(map(tuple,row)))!=len(row):
+            raise ValueError('Omit duplicate points in bridge loops')
+    if any(p==q for p,q in zip(a,b)):
+        raise ValueError('Bridge cannot join coincident loop vertices')
+    return _ring_mesh([a,b],caps,name)
+
+
+def loftProfiles(sections, resolution=None, caps=True, name='Profiles'):
+    """Join ascending (z,XY section) rings with quads. Match seams at first points. Equal counts keep corners by default, other counts resample by perimeter to resolution or largest count. Return mesh Object. | hull=loftProfiles([(0,ellipse(.4,.3)),(1,roundedRect(.6,.5,.1))],resolution:48)"""
+    rows = [(z,polygon(points)) for z,points in sections]
+    if len(rows)<2 or not all(_math.isfinite(z) for z,_ in rows) or any(a[0]>=b[0] for a,b in zip(rows,rows[1:])):
+        raise ValueError('Expected at least two sections with increasing finite z')
+    n = max(len(p) for _,p in rows) if resolution is None else _count(resolution,3)
+    rings = []
+    for z,loop in rows:
+        ring = [(x,y,z) for x,y in loop]
+        if len(loop)!=n:
+            ring = pathPoints(spline(ring,closed=True,mode='linear'),n)
+        rings.append(ring)
+    return _ring_mesh(rings,caps,name)
+
+
+def revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution'):
+    """Lathe (radius,z) pairs about +Z from +X in radians. Use bottom-to-top order. Endpoints may lie on the axis. Full turns weld the seam, partial turns can cap both cuts. Return mesh Object. | vase=revolve([(0,0),(.3,0),(.4,.3),(.2,.6)],caps:False)"""
+    _count(resolution,3)
+    rows = [(r,z) for r,z in profile]
+    if not 0<angle<=_math.tau or len(rows)<2 or not all(
+            r>=0 and _math.isfinite(r) and _math.isfinite(z) for r,z in rows):
+        raise ValueError('Need two or more finite nonnegative radii and a positive angle up to one turn')
+    if any(r==0 for r,z in rows[1:-1]) or any(a==b for a,b in zip(rows,rows[1:])):
+        raise ValueError('Use poles only at ends and omit repeated points')
+    full = angle==_math.tau
+    angles = [angle*i/resolution for i in range(resolution+int(not full))]
+    rings = [[(r*_math.cos(a),r*_math.sin(a),z) for a in angles] if r else [(0,0,z)] for r,z in rows]
+    if not full and caps:
+        if rows[0][0]:
+            rings.insert(0,[(0,0,rows[0][1])])
+        if rows[-1][0]:
+            rings.append([(0,0,rows[-1][1])])
+    return _ring_mesh(rings,caps,name,partial=not full)
+
+# Category: paths
+def _frames(path, resolution, axis, twist):
+    # Transport one cross-section axis along the path by shortest rotations.
+    closed = getattr(path,'closed',False)
+    steps = _path_steps(resolution,closed)
+    if not _math.isfinite(twist) or (closed and abs(_math.remainder(twist,_math.tau))>1e-6):
+        raise ValueError('Need finite twist, in full turns on closed paths')
+    tangents = [tangentAt(path,i/steps) for i in range(steps+1)]
+    z = tangents[0]
+    if axis is None:
+        axis = (1,0,0) if abs(z.x)<.95 else (0,1,0)
+    x = _direction(_xyz(axis))
+    if x.cross(z).length<1e-6:
+        raise ValueError('Initial width axis must cross the path tangent')
+    axes = [_direction(z.cross(x.cross(z)))]
+    for a,b in zip(tangents,tangents[1:]):
+        if a.dot(b)<-.99999:
+            raise ValueError('Path reverses direction, smooth the bend or raise resolution')
+        x = a.rotation_difference(b) @ axes[-1]
+        axes.append(_direction(x-b*x.dot(b)))
+    if closed:
+        # Distribute residual rotation over the whole loop to close the seam.
+        twist += _math.atan2(z.dot(axes[-1].cross(axes[0])),axes[-1].dot(axes[0]))
+    for i in range(resolution):
+        t = i/steps
+        x = _Quaternion(tangents[i],twist*t) @ axes[i]
+        yield t,_xyz(path(t)),x,tangents[i].cross(x)
+
+
+def sweep(path, section, scale=1, twist=0, resolution=32, caps=True, axis=None, name='Sweep'):
+    """Sweep a closed XY section along path(t) with transported frames. Scalar or scale(t), zero only at open tips. Total twist in radians. Optional initial X axis projected across path. Return mesh Object with resolution rings. | path=spline([(0,0,1),(.2,0,.5),(.1,0,0)])
+lock=sweep(path,ellipse(3cm,8mm),scale:profile([(0,.6),(.3,1),(1,0)]),twist:30deg)"""
+    loop = polygon(section)
+    closed = getattr(path,'closed',False)
+    rings = []
+    for t,center,x,y in _frames(path,resolution,axis,twist):
+        k = scale(t) if callable(scale) else scale
+        if not _math.isfinite(k) or k<0 or (not k and (closed or t not in (0,1))):
+            raise ValueError('Expected positive scale or zero at an open endpoint')
+        rings.append([center+(x*u+y*v)*k for u,v in loop] if k else [center])
+    return _ring_mesh(rings,caps,name,closed)
+
+
+def tube(path, radius=.01, segments=12, resolution=32, caps=True, name='Tube'):
+    """Sweep a circular section with positive radius in BU or radius(t). Return mesh Object. | pipe=tube(spline([(0,0,0),(.5,0,1)]),radius:6mm)"""
+    return sweep(path,ellipse(1,1,segments),radius,resolution=resolution,caps=caps,name=name)
+
+
+def ribbon(path, width, twist=0, resolution=32, axis=None, name='Ribbon'):
+    """Create an open strip with transported width axis, positive full width in BU or width(t), total twist in radians. Return quad mesh Object. | strap=ribbon(spline([(0,0,0),(0,0,1)]),width:3cm)"""
+    points,faces = [],[]
+    for t,p,x,_ in _frames(path,resolution,axis,twist):
+        w = width(t) if callable(width) else width
+        if not _math.isfinite(w) or w<=0:
+            raise ValueError('Expected positive finite width')
+        points.extend((p-x*(w/2),p+x*(w/2)))
+    for i in range(0,len(points)-2,2):
+        faces.append((i,i+1,i+3,i+2))
+    if getattr(path,'closed',False):
+        faces.append((len(points)-2,len(points)-1,1,0))
+    return mesh(points,faces,name=name)
+
+# Category: instancing
+def duplicate(obj, linked=True, name=None):
+    """Link a copy of an Object in the current collection. Share object data by default or copy it with linked:False. Materials and actions stay shared. Return Object. | copy=duplicate(lookup("Cube"),linked:False)"""
+    copy = obj.copy()
+    if _owned in copy:
+        del copy[_owned]
+    if not linked and obj.data:
+        copy.data = obj.data.copy()
+        if _owned in copy.data:
+            del copy.data[_owned]
+    if name is not None:
+        copy.name = name
+    _b.context.collection.objects.link(copy)
+    return copy
+
+
+def _instance_batch(obj, placements, name):
+    if obj.type not in {'MESH','CURVE','FONT','SURFACE'}:
+        raise ValueError('Expected a geometry object')
+    points,angles,sizes = [],[],[]
+    for p,q,k in placements:
+        if not _math.isfinite(k) or k<=0:
+            raise ValueError('Expected positive instance scale')
+        points.append(_xyz(p))
+        angles.extend(q.to_euler())
+        sizes.extend((k,k,k))
+    if not points:
+        raise ValueError('Need one or more placements')
+    batch = mesh(points,name=name)
+    # Keep instances editable and cheap. One point mesh, one node group,
+    # and a live reference to the source, without realizing any duplicates.
+    group = _b.data.node_groups.new(name,'GeometryNodeTree')
+    for direction in ('INPUT','OUTPUT'):
+        group.interface.new_socket(name='Geometry',in_out=direction,socket_type='NodeSocketGeometry')
+    entry = node(group,'NodeGroupInput')
+    entry.location = (-650,260)
+    info = node(group,'GeometryNodeObjectInfo')
+    info.location = (-650,100)
+    info.transform_space = 'ORIGINAL'
+    setInput(info,'Object',obj)
+    setInput(info,'As Instance',True)
+    scatter_node = node(group,'GeometryNodeInstanceOnPoints')
+    scatter_node.location = (-100,240)
+    link(entry,'Geometry',scatter_node,'Points')
+    link(info,'Geometry',scatter_node,'Instance')
+    for i,(key,values) in enumerate((('Rotation',angles),('Scale',sizes))):
+        attr = batch.data.attributes.new('asdb_'+key,'FLOAT_VECTOR','POINT')
+        attr.data.foreach_set('vector',values)
+        field = node(group,'GeometryNodeInputNamedAttribute')
+        field.data_type = 'FLOAT_VECTOR'
+        field.location = (-650,-200-i*200)
+        setInput(field,'Name',attr.name)
+        if i==0:
+            euler = node(group,'FunctionNodeEulerToRotation')
+            euler.location = (-380,-120)
+            link(field,'Attribute',euler,'Euler')
+            link(euler,'Rotation',scatter_node,'Rotation')
+        else:
+            link(field,'Attribute',scatter_node,'Scale')
+    output = node(group,'NodeGroupOutput')
+    output.location = (160,240)
+    link(scatter_node,'Instances',output,'Geometry')
+    modifier(batch,'NODES',node_group=group)
+    return batch
+
+
+def instances(obj, roots, align=None, scale=1, seed=0, name='Instances'):
+    """Instance local source geometry on world XYZ points or scatter roots without moving or hiding the original. align:'normal' aims +Z. Scalar scale or seeded (min,max). Return one Geometry Nodes Object. | batch=instances(lookup("Cube"),scatter(sphere(),100),align:"normal",scale:(.01,.04),seed:7)"""
+    from random import Random
+    rng = Random(seed)
+    lo,hi = (scale,scale) if isinstance(scale,(int,float)) else scale
+    if align not in (None,'normal') or not 0<lo<=hi or not _math.isfinite(hi):
+        raise ValueError('Expected optional normal alignment and ordered positive scale range')
+    def placements():
+        for root in roots:
+            if len(root)==2:
+                p,n = root
+            else:
+                p,n = root,None
+            q = _Quaternion()
+            if align:
+                if n is None:
+                    raise ValueError('Normal alignment requires (position,normal) roots')
+                q = _direction(_xyz(n)).to_track_quat('Z','Y')
+            yield p,q,rng.uniform(lo,hi)
+    return _instance_batch(obj,placements(),name)
+
+
+def radialArray(obj, count, radius, center=(0,0,0), angle=_math.tau, name='Radial'):
+    """Instance local geometry around world +Z at radius BU, +X outward. Full turn omits duplicate, partial arc includes ends. Return one Geometry Nodes Object. | array=radialArray(box(.2,.1,.6),12,2)"""
+    _count(count,2)
+    if not 0<angle<=_math.tau or not _math.isfinite(radius) or radius<=0:
+        raise ValueError('Need positive radius and angle up to one turn')
+    center = _xyz(center)
+    rotations = (_Quaternion((0,0,1),angle*i/(count-int(angle<_math.tau))) for i in range(count))
+    return _instance_batch(obj,((center+q @ _Vector((radius,0,0)),q,1) for q in rotations),name)
+
+
+def alongPath(obj, path, count, align=True, name='AlongPath'):
+    """Repeat local source geometry along a world path at count samples. Aim +Z along tangent by default. Return one Geometry Nodes Object. | batch=alongPath(lookup("Cube"),spline([(0,0,0),(0,0,8)]),4)"""
+    def placements():
+        if not align:
+            for p in pathPoints(path,count):
+                yield p,_Quaternion(),1
+        else:
+            for t,p,x,y in _frames(path,count,None,0):
+                yield p,_Matrix((x,y,x.cross(y))).transposed().to_quaternion(),1
+    return _instance_batch(obj,placements(),name)
+
+# Category: rigging
+from contextlib import contextmanager as _contextmanager
+
+
+@_contextmanager
+def _active_object(active, *others):
+    ctx = _b.context
+    layer = ctx.view_layer
+    selection = list(ctx.selected_objects)
+    previous = layer.objects.active
+    if ctx.mode!='OBJECT' or any(o.name not in layer.objects or not o.visible_get() or o.hide_select
+                                 for o in (active,*others)):
+        raise ValueError('Need visible selectable objects in object mode')
+    try:
+        for o in selection:
+            o.select_set(False)
+        for o in (active,*others):
+            o.select_set(True)
+        layer.objects.active = active
+        if set(ctx.selected_objects)!={active,*others}:
+            raise ValueError('Could not isolate selection')
+        yield
+    finally:
+        for o in ctx.selected_objects:
+            o.select_set(False)
+        for o in selection:
+            o.select_set(True)
+        layer.objects.active = previous
+
+
+@_contextmanager
+def _edit_bones(rig):
+    if rig.type!='ARMATURE' or rig.library or rig.data.library or rig.data.users!=1:
+        raise ValueError('Need a local single-user armature')
+    with _active_object(rig):
+        if 'FINISHED' not in _b.ops.object.mode_set(mode='EDIT'):
+            raise ValueError('Cannot edit armature')
+        try:
+            yield rig.data.edit_bones
+        finally:
+            _b.ops.object.mode_set(mode='OBJECT')
+
+
+def _fresh_bone(rig,name):
+    if not isinstance(name,str) or not name.strip() or len(name.encode())>63 or '\0' in name or name in rig.data.bones:
+        raise ValueError('Expected a fresh nonblank bone name up to 63 UTF-8 bytes')
+
+
+def armature(name='Rig'):
+    """Link an empty editable armature Object at world origin without changing selection. | rig=armature("Pilot")"""
+    obj = _b.data.objects.new(name,_b.data.armatures.new(name))
+    _b.context.collection.objects.link(obj)
+    return obj
+
+
+def bone(rig, name, head, tail, parent=None, connected=False, roll=0, deform=True):
+    """Create one rest bone in armature-local BU with XYZ pose rotation, optional parent name, connection and roll in radians. Return stable name for later edits. | rig=armature()
+root=bone(rig,"Root",(0,0,0),(0,0,1))
+bone(rig,"Tip",(0,0,1),(0,0,2),parent:root,connected:True)"""
+    _fresh_bone(rig,name)
+    a,b = _xyz(head),_xyz(tail)
+    if (a-b).length<1e-5 or not _math.isfinite(roll):
+        raise ValueError('Need finite roll and bone length >= 0.00001 BU')
+    if parent is not None and parent not in rig.data.bones:
+        raise ValueError('Unknown parent bone '+str(parent))
+    if connected and (parent is None or (a-rig.data.bones[parent].tail_local).length>1e-6):
+        raise ValueError('Connected bone must start at parent tail')
+    with _edit_bones(rig) as bones:
+        item = bones.new(name)
+        item.head,item.tail,item.roll,item.use_deform = a,b,roll,deform
+        if parent is not None:
+            item.parent = bones[parent]
+            item.use_connect = connected
+    rig.pose.bones[name].rotation_mode = 'XYZ'
+    return name
+
+
+def mirrorBones(rig, axis='X', source='.L', target='.R'):
+    """Mirror rest positions, roll orientation, parent links, connect and deform flags by name suffix across local X, Y or Z. Return new names. | rig=armature()
+bone(rig,"Arm.L",(.1,0,1),(.6,0,1))
+right=mirrorBones(rig)"""
+    if axis not in ('X','Y','Z') or not source or not target:
+        raise ValueError('Need X, Y or Z and nonempty suffixes')
+    ids = {b.name:b.name[:-len(source)]+target for b in rig.data.bones if b.name.endswith(source)}
+    if not ids:
+        raise ValueError('No bones with suffix '+source)
+    for name in ids.values():
+        _fresh_bone(rig,name)
+    flip = _Matrix.Identity(3)
+    i = 'XYZ'.index(axis)
+    flip[i][i] = -1
+    with _edit_bones(rig) as bones:
+        for name,new in ids.items():
+            orig = bones[name]
+            dest = bones.new(new)
+            dest.head,dest.tail = flip @ orig.head,flip @ orig.tail
+            dest.align_roll(flip @ orig.z_axis)
+            dest.use_deform = orig.use_deform
+        for name,new in ids.items():
+            orig,dest = bones[name],bones[new]
+            if orig.parent:
+                parent_name = orig.parent.name
+                dest.parent = bones[ids.get(parent_name,parent_name)]
+                dest.use_connect = orig.use_connect and (dest.parent.tail-dest.head).length<1e-6
+    for name in ids.values():
+        rig.pose.bones[name].rotation_mode = 'XYZ'
+    return list(ids.values())
+
+
+def _check_child(obj,rig):
+    if (obj.parent or obj.constraints or obj.library or obj.mode!='OBJECT' or
+        rig.type!='ARMATURE' or rig.mode!='OBJECT'):
+        raise ValueError('Expected a free local object and an armature')
+    cursor = rig
+    while cursor:
+        if cursor==obj:
+            raise ValueError('Parent cycle')
+        cursor = cursor.parent
+
+
+def attach(obj, rig, bone, keepWorld=True):
+    """Rigidly parent an unparented Object to an ordinary pose bone, preserving current world transform by default. Return Object. | rig=armature()
+bone(rig,"Head",(0,0,1),(0,0,2))
+attach(sphere(),rig,"Head")"""
+    _check_child(obj,rig)
+    _b.context.view_layer.update()
+    joint = rig.pose.bones[bone]
+    if joint.bone.use_relative_parent:
+        raise ValueError('Relative bone parenting is unsupported')
+    world = rig.matrix_world @ joint.matrix @ _Matrix.Translation((0,joint.bone.length,0))
+    inv = world.inverted() if keepWorld else _Matrix.Identity(4)
+    obj.parent = rig
+    obj.parent_type = 'BONE'
+    obj.parent_bone = bone
+    obj.matrix_parent_inverse = inv
+    _b.context.view_layer.update()
+    return obj
+
+
+def _weight_mesh(obj):
+    if obj.type!='MESH' or obj.mode!='OBJECT' or not obj.data.vertices:
+        raise ValueError('Expected a nonempty mesh in object mode')
+
+
+def bind(obj, rig, weights='automatic'):
+    """Parent a free mesh to rig with an Armature modifier. Blender automatic heat weights need a single-user mesh with no matching groups. Use 'existing' for authored bone groups. Return modifier. | rig=armature()
+bone(rig,"Root",(0,0,-.8),(0,0,.8))
+skin=bind(sphere(),rig)"""
+    _weight_mesh(obj)
+    _check_child(obj,rig)
+    names = {b.name for b in rig.data.bones if b.use_deform}
+    if not names or any(m.type=='ARMATURE' for m in obj.modifiers):
+        raise ValueError('Need deform bones and an unbound mesh')
+    common = names.intersection(obj.vertex_groups.keys())
+    if weights=='existing':
+        if not common:
+            raise ValueError('Missing deform groups')
+        parent(obj,rig)
+        return modifier(obj,'ARMATURE',object=rig)
+    if weights!='automatic' or common or obj.data.users!=1 or obj.data.library or not obj.data.polygons:
+        raise ValueError('Automatic weights require a single-user surface and fresh bone groups')
+    for name,values in _automatic_weights(obj,rig,names).items():
+        region(obj,name,values)
+    return bind(obj,rig,'existing')
+
+
+def _automatic_weights(obj,rig,names):
+    _b.context.view_layer.update()
+    if not rig.matrix_world.to_3x3().determinant():
+        raise ValueError('Cannot bind to a singular armature transform')
+    # Run bone heat on a disposable copy. A failed solve can still report
+    # FINISHED and leave partial or empty groups on the selected mesh.
+    tmp = duplicate(obj,linked=False)
+    try:
+        with _active_object(rig,tmp):
+            if 'FINISHED' not in _b.ops.object.parent_set(type='ARMATURE_AUTO',keep_transform=True):
+                raise ValueError('Automatic weights cancelled')
+        groups = {g.index:g.name for g in tmp.vertex_groups if g.name in names}
+        result = {name:{} for name in groups.values()}
+        for v in tmp.data.vertices:
+            weights_at_v = [(groups[g.group],g.weight) for g in v.groups if g.group in groups and g.weight>0]
+            total = sum(w for name,w in weights_at_v)
+            if not total or not _math.isfinite(total):
+                raise ValueError(f'Automatic weights left vertex {v.index} unbound')
+            for name,w in weights_at_v:
+                result[name][v.index] = w/total
+    finally:
+        data = tmp.data
+        _b.data.objects.remove(tmp,do_unlink=True)
+        _b.data.meshes.remove(data)
+    return result
+
+
+def transferWeights(source, target, groups=None):
+    """Interpolate vertex groups at nearest world-space base mesh triangles onto a single-user mesh. All groups or a list of names. Refuse name collisions. Return created groups. | src=plane(1,1)
+region(src,"Root",[0,1,2,3])
+transferWeights(src,plane(.8,.8))"""
+    from mathutils.bvhtree import BVHTree
+    from mathutils.geometry import barycentric_transform
+    _weight_mesh(source)
+    _weight_mesh(target)
+    names = list(source.vertex_groups.keys() if groups is None else groups)
+    if (target.data.users!=1 or target.data.library or not names or len(set(names))!=len(names)
+        or any(name in target.vertex_groups or name not in source.vertex_groups for name in names)):
+        raise ValueError('Need single-user target and unique source group names absent on target')
+    _b.context.view_layer.update()
+    data = source.data
+    data.calc_loop_triangles()
+    faces = [tuple(tri.vertices) for tri in data.loop_triangles if tri.area>0]
+    if not faces or not source.matrix_world.to_3x3().determinant():
+        raise ValueError('Need a nondegenerate surface')
+    coords = [source.matrix_world @ v.co for v in data.vertices]
+    tree = BVHTree.FromPolygons(coords,faces,all_triangles=True)
+    axes = _Matrix.Identity(3)
+    weights = {source.vertex_groups[name].index:{} for name in names}
+    for v in target.data.vertices:
+        pos,_,index,_ = tree.find_nearest(target.matrix_world @ v.co)
+        ids = faces[index]
+        coeffs = barycentric_transform(pos,*(coords[i] for i in ids),*axes)
+        for i,w in zip(ids,coeffs):
+            for g in data.vertices[i].groups:
+                if g.group in weights and w>0 and g.weight>0:
+                    values = weights[g.group]
+                    values[v.index] = min(1,values.get(v.index,0)+w*g.weight)
+    return [region(target,source.vertex_groups[i].name,values) for i,values in weights.items()]
+
+
+def pose(rig, bone, rotation=None, location=None, scale=None):
+    """Set optional local pose transforms on a named bone. Rotation uses XYZ Euler radians. Return PoseBone. | rig=armature()
+bone(rig,"Root",(0,0,0),(0,0,1))
+pose(rig,"Root",rotation:(15deg,0,0))"""
+    joint = rig.pose.bones[bone]
+    r,p,s = (None if v is None else _xyz(v) for v in (rotation,location,scale))
+    if r is not None:
+        joint.rotation_mode = 'XYZ'
+        joint.rotation_euler = r
+    if p is not None:
+        joint.location = p
+    if s is not None:
+        joint.scale = s
+    _b.context.view_layer.update()
+    return joint
+
+
+def ik(rig, bone, target, chain=2, pole=None, angle=0):
+    """Add an inverse kinematics constraint targeting an Object with optional pole Object and pole angle in radians. Chain 0 includes all ancestors. Return constraint. | rig=armature()
+bone(rig,"Tip",(0,0,0),(0,0,1))
+ik(rig,"Tip",lookup("Cube"),chain:1)"""
+    joint = rig.pose.bones[bone]
+    _count(chain,0)
+    if chain>len(joint.parent_recursive)+1 or chain>255 or not -_math.pi<=angle<=_math.pi:
+        raise ValueError('Invalid IK chain length or pole angle')
+    for item in (target,) if pole is None else (target,pole):
+        if not isinstance(item,_b.types.Object) or item==rig or item in rig.children_recursive:
+            raise ValueError('Expected independent IK target object')
+    con = joint.constraints.new('IK')
+    con.target,con.chain_count = target,chain
+    con.pole_target,con.pole_angle = pole,angle
+    return con
+
+# Category: animation
+def clip(name, frames, loop=False):
+    """Make a reusable native Action spanning frame 1 through frames+1 (duration in frame intervals). Loop tracks close at the last sample. Add tracks before play. | walk=clip("Walk",24,loop:True)"""
+    if not name.strip() or _count(frames,1)>=_b.types.Action.bl_rna.properties['frame_end'].hard_max:
+        raise ValueError('Need a name and a duration within Blender limits')
+    action = _b.data.actions.new(name)
+    action.use_frame_range = True
+    action.frame_start = 1
+    action.frame_end = 1+frames
+    action.use_cyclic = loop
+    action.layers.new(name).strips.new(type='KEYFRAME')
+    return action
+
+
+def _clip_strip(action):
+    if (len(action.layers)!=1 or len(action.layers[0].strips)!=1 or len(action.slots)>1
+        or not action.use_frame_range or action.frame_start!=1 or action.frame_end<=1):
+        raise ValueError('Expected one clip layer with a manual frame range starting at 1')
+    return action.layers[0].strips[0]
+
+
+def _check_rotation_mode(obj,prop):
+    # Blender will evaluate inactive rotation channels without moving the bone.
+    if prop in ('rotation_euler','delta_rotation_euler'):
+        valid = obj.rotation_mode not in ('QUATERNION','AXIS_ANGLE')
+    elif prop in ('rotation_quaternion','delta_rotation_quaternion'):
+        valid = obj.rotation_mode=='QUATERNION'
+    elif prop=='rotation_axis_angle':
+        valid = obj.rotation_mode=='AXIS_ANGLE'
+    else:
+        return
+    if not valid:
+        raise ValueError(f'{obj.name}: {prop} incompatible with rotation_mode {obj.rotation_mode}')
+
+
+def _clip_channel(owner,bone,path):
+    obj = owner if bone is None else owner.pose.bones[bone]
+    prop,index = _property(obj,path)
+    if prop=='rotation_axis_angle' and index!=-1:
+        raise ValueError('Supply the full (angle,x,y,z) vector for axis-angle rotation')
+    rna = obj.bl_rna.properties.get(prop)
+    if not rna or rna.type!='FLOAT' or not rna.is_animatable or obj.is_property_readonly(prop):
+        raise ValueError('Expected an animatable float or vector property: '+path)
+    _check_rotation_mode(obj,prop)
+    indices = [index] if index>=0 else list(range(max(1,rna.array_length)))
+    return obj.path_from_id(prop),indices
+
+
+def track(action, owner, bone, path, values, interpolation='LINEAR'):
+    """Add a scalar or vector channel to an unused clip from increasing (frame,value) pairs. Use a bone name or None for the owner. Loop tracks start at 1 and close automatically. Return Action. | a=clip("Bounce",24,loop:True)
+track(a,lookup("Cube"),None,"location.z",[(1,0),(13,1)])"""
+    strip = _clip_strip(action)
+    if action.users-int(action.use_fake_user)>0 or action.library:
+        raise ValueError('Finish tracks before assigning or playing a clip')
+    if action.slots and action.slots[0].target_id_type!=owner.id_type:
+        raise ValueError('Clip targets a different ID type')
+    if interpolation not in ('LINEAR','BEZIER','CONSTANT'):
+        raise ValueError('Expected LINEAR, BEZIER or CONSTANT')
+    prop,indices = _clip_channel(owner,bone,path)
+    frames = []
+    for f,value in values:
+        frame = _frame32(f)
+        row = (value,) if len(indices)==1 else tuple(value)
+        if (not 1<=frame<=action.frame_end or frames and frame<=frames[-1][0]
+            or len(row)!=len(indices) or not all(_math.isfinite(_frame32(x)) for x in row)):
+            raise ValueError('Need increasing frames in clip range and matching finite values')
+        frames.append((frame,row))
+    if not frames:
+        raise ValueError('Empty track')
+    if action.use_cyclic:
+        if frames[0][0]!=1:
+            raise ValueError('Loop must start at frame 1')
+        if frames[-1][0]<action.frame_end:
+            frames.append((action.frame_end,frames[0][1]))
+        elif not all(_math.isclose(a,b,abs_tol=1e-6) for a,b in zip(frames[0][1],frames[-1][1])):
+            raise ValueError('Loop endpoints must match')
+    slot = action.slots[0] if action.slots else action.slots.new(owner.id_type,action.name)
+    bag = strip.channelbag(slot,ensure=True)
+    if any(fc.data_path==prop and fc.array_index in indices for fc in bag.fcurves):
+        raise ValueError('Channel already present in '+action.name)
+    for j,index in enumerate(indices):
+        fc = bag.fcurves.new(prop,index=index,group_name=bone or owner.name)
+        points = fc.keyframe_points
+        points.add(len(frames))
+        points.foreach_set('co',[x for f,row in frames for x in (f,row[j])])
+        for point in points:
+            point.interpolation = interpolation
+            if interpolation=='BEZIER':
+                point.handle_left_type = point.handle_right_type = 'AUTO_CLAMPED'
+        fc.update()
+    return action
+
+
+def bakeTrack(action, owner, bone, path, sample, step=1, interpolation='LINEAR'):
+    """Sample a function of normalized time every step frames, including the end for non-loops. Use None for object channels. Return Action. | fn lift(t) { return 4*t*(1-t) }
+a=bakeTrack(clip("Jump",16),lookup("Cube"),None,"location.z",lift)"""
+    _clip_strip(action)
+    duration = int(action.frame_end)-1
+    times = list(range(0,duration,_count(step,1)))
+    if not action.use_cyclic:
+        times.append(duration)
+    return track(action,owner,bone,path,[(1+i,sample(i/duration)) for i in times],interpolation)
+
+
+def _playable(owner,action,start,repeat):
+    strip = _clip_strip(action)
+    if not action.slots or action.slots[0].target_id_type!=owner.id_type:
+        raise ValueError('Need a populated clip matching the target ID type')
+    bag = strip.channelbag(action.slots[0])
+    if not bag or not bag.fcurves:
+        raise ValueError('Clip has no channels')
+    for fc in bag.fcurves:
+        owner.path_resolve(fc.data_path)
+        base,_,prop = fc.data_path.rpartition('.')
+        _check_rotation_mode(owner.path_resolve(base) if base else owner,prop)
+    ad = owner.animation_data
+    if ad and (ad.action or ad.use_tweak_mode or not ad.use_nla or any(t.is_solo for t in ad.nla_tracks)):
+        raise ValueError('Need active NLA without an active action, solo track or tweak mode')
+    if type(start)!=int or _count(repeat,1)>1000:
+        raise ValueError('Expected integer start and repeat in [1,1000]')
+    limits = _b.context.scene.bl_rna.functions['frame_set'].parameters['frame']
+    if not limits.hard_min<=start<start+(action.frame_end-1)*repeat<=limits.hard_max:
+        raise ValueError('Playback outside Blender frame range')
+    return {(fc.data_path,fc.array_index) for fc in bag.fcurves}
+
+
+def _schedule(owner,action,start,repeat,blend_in=0):
+    tracks = owner.animation_data_create().nla_tracks
+    layer = tracks.new()
+    try:
+        layer.name = action.name
+        strip = layer.strips.new(action.name,start,action)
+        strip.action_slot = action.slots[0]
+        strip.action_frame_start = 1
+        strip.action_frame_end = action.frame_end
+        strip.repeat = repeat
+        strip.extrapolation = 'NOTHING'
+        strip.blend_in = blend_in
+        return layer,strip
+    except Exception:
+        tracks.remove(layer)
+        raise
+
+
+def play(owner, action, start=1, repeat=1):
+    """Schedule a clip in a new native NLA track at integer start for 1–1000 repetitions, without extrapolation. Return NlaStrip. | cube=lookup("Cube")
+a=clip("Slide",12)
+track(a,cube,None,"location.x",[(1,0),(13,1)])
+strip=play(cube,a)"""
+    _playable(owner,action,start,repeat)
+    return _schedule(owner,action,start,repeat)[1]
+
+
+def blendClips(owner, first, second, overlap, start=1):
+    """Crossfade matching clip channels over a positive integer overlap in frames. Return two NLA strips. | o=lookup("Cube")
+a=track(clip("Up",12),o,None,"location.z",[(1,0),(13,1)])
+b=track(clip("Down",12),o,None,"location.z",[(1,1),(13,0)])
+strips=blendClips(o,a,b,4)"""
+    channels = _playable(owner,first,start,1)
+    next_start = start+int(first.frame_end)-1-_count(overlap,1)
+    other = _playable(owner,second,next_start,1)
+    if overlap>min(first.frame_end,second.frame_end)-1:
+        raise ValueError('Overlap longer than clip')
+    if channels!=other:
+        raise ValueError('Crossfade needs matching channels')
+    layer,a = _schedule(owner,first,start,1)
+    try:
+        _,b = _schedule(owner,second,next_start,1,overlap)
+        return a,b
+    except Exception:
+        owner.animation_data.nla_tracks.remove(layer)
+        raise
+
+# Category: material
+def _rgba(value):
+    color = tuple(value)
+    if len(color)!=4 or not all(map(_math.isfinite,color)):
+        raise ValueError('Expected finite linear RGBA')
+    return color
+
+
+def colorRamp(source, stops, interpolation='LINEAR'):
+    """Add a Color Ramp node in a material, world or tree with 2–32 increasing (position,RGBA) stops in [0,1]. Return Node. | m=material()
+ramp=colorRamp(m,[(0,#000000),(1,#ffffff)])"""
+    pairs = [(_frame32(t),_rgba(c)) for t,c in stops]
+    if (not 2<=len(pairs)<=32 or not all(0<=t<=1 for t,c in pairs) or
+        any(a[0]>=b[0] for a,b in zip(pairs,pairs[1:])) or
+        interpolation not in _b.types.ColorRamp.bl_rna.properties['interpolation'].enum_items.keys()):
+        raise ValueError('Expected 2–32 increasing stops and valid ramp interpolation')
+    n = node(source,'ShaderNodeValToRGB')
+    ramp = n.color_ramp
+    ramp.interpolation = interpolation
+    ramp.elements.remove(ramp.elements[1])
+    for i,(t,color) in enumerate(pairs):
+        element = ramp.elements.new(t) if i else ramp.elements[0]
+        element.position,element.color = t,color
+    return n
+
+
+def gradient(source, stops, axis='Z', interpolation='LINEAR'):
+    """Return a Color Ramp node driven by generated X, Y or Z in a material. Connect its Color output to a shader. | m=material()
+g=gradient(m,[(0,#271957),(1,#ef9640)])
+link(g,"Color",findNode(m,"ShaderNodeBsdfPrincipled"),"Base Color")"""
+    if axis not in ('X','Y','Z'):
+        raise ValueError('Expected gradient axis X, Y or Z')
+    ramp = colorRamp(source,stops,interpolation)
+    coords = node(source,'ShaderNodeTexCoord')
+    components = node(source,'ShaderNodeSeparateXYZ')
+    coords.location,components.location,ramp.location = (-960,300),(-760,300),(-540,300)
+    link(coords,'Generated',components,'Vector')
+    link(components,axis,ramp,'Fac')
+    return ramp
+
+
+def fresnel(source, ior=1.5):
+    """Add and return a Fresnel node with scalar IOR. Connect Fac to drive a viewing-angle effect. | m=material()
+link(fresnel(m),"Fac",findNode(m,"ShaderNodeBsdfPrincipled"),"Coat Weight")"""
+    if not 0<ior<=1000:
+        raise ValueError('Expected positive IOR up to 1000')
+    return setInput(node(source,'ShaderNodeFresnel'),'IOR',ior)
+
+
+def _emission_material(name,color):
+    mat = material(color)
+    mat.name = name
+    mat.diffuse_color = color
+    mat.cycles.emission_sampling = 'NONE'
+    mat.node_tree.nodes.remove(findNode(mat,'ShaderNodeBsdfPrincipled'))
+    emission = setInput(node(mat,'ShaderNodeEmission'),'Color',color)
+    emission.location = (0,260)
+    output = findNode(mat,'ShaderNodeOutputMaterial')
+    output.location = (410,260)
+    return mat,emission,output
+
+
+def toon(base, shadow=(.04,.03,.06,1), steps=3, direction=(-.4,-.7,.6), name='Toon'):
+    """Create a cel-shaded Material with 2–32 emission bands from world normal dot fixed light direction. Independent of scene lights and shadows. | assign(smooth(sphere()),toon(#f2c8ad,shadow:#c98c80,steps:3))"""
+    if _count(steps,2)>32:
+        raise ValueError('Expected at most 32 steps')
+    aim = _direction(_xyz(direction))
+    base,shadow = _rgba(base),_rgba(shadow)
+    mat,emission,output = _emission_material(name,base)
+    geometry = node(mat,'ShaderNodeNewGeometry')
+    dot = node(mat,'ShaderNodeVectorMath')
+    dot.operation = 'DOT_PRODUCT'
+    setInput(dot,'Vector_001',aim)
+    ramp = colorRamp(mat,[(i/steps,mix(shadow,base,i/(steps-1))) for i in range(steps)],'CONSTANT')
+    geometry.location,dot.location,ramp.location = (-760,280),(-550,280),(-320,280)
+    link(geometry,'Normal',dot,'Vector')
+    link(dot,'Value',ramp,'Fac')
+    link(ramp,'Color',emission,'Color')
+    link(emission,'Emission',output,'Surface')
+    return mat
+
+
+def outline(obj, width=.005, color=(.01,.01,.01,1)):
+    """Append an inverted hull outline on a single-user mesh. Width is in local BU. Appends an ink material and creates a base slot if missing. Return Solidify modifier. | ink=outline(smooth(sphere()),width:1cm,color:#171625)"""
+    if (obj.type!='MESH' or obj.mode!='OBJECT' or obj.data.users!=1 or obj.data.library or
+        not obj.data.polygons or not _math.isfinite(width) or width<=0):
+        raise ValueError('Expected a single-user mesh with faces and positive width')
+    mat,emission,output = _emission_material('Ink',_rgba(color))
+    mat.use_backface_culling = True
+    geometry = node(mat,'ShaderNodeNewGeometry')
+    transparent = node(mat,'ShaderNodeBsdfTransparent')
+    combine = node(mat,'ShaderNodeMixShader')
+    geometry.location,transparent.location,combine.location = (-230,530),(0,100),(210,280)
+    link(geometry,'Backfacing',combine,'Fac')
+    link(emission,'Emission',combine,'Shader')
+    link(transparent,'BSDF',combine,'Shader_001')
+    link(combine,'Shader',output,'Surface')
+    if not obj.data.materials:
+        assign(obj,material())
+    index = len(obj.data.materials)
+    assign(obj,mat)
+    return modifier(obj,'SOLIDIFY',thickness=width,offset=1,use_flip_normals=True,
+                    use_even_offset=True,use_rim=False,material_offset=index)
+
+
+# Category: lighting
+def rimLight(at, target=(0,0,0), power=500, color=(1,1,1,1), size=1):
+    """Aim a native area light from a chosen back or side position toward a world XYZ or Object target. Size in BU. Return light Object. | rim=rimLight((1,2,3),target:lookup("Cube"),power:300,color:#bceaff)"""
+    if not _math.isfinite(size) or size<=0 or not _math.isfinite(power) or power<0:
+        raise ValueError('Need positive size and nonnegative power')
+    directionTo(_xyz(at),target)
+    obj = light(at,power,'AREA',_rgba(color),size,target)
+    obj.name = 'Rim'
+    return obj
+
+
+globals().update(_host_inputs)
+del _host_inputs
+
+
 # Component ownership survives saving, re-opening and checkpoint rollback.
 _registry = '_asdblend_components'
 _owned = '_asdblend_id'
@@ -1205,19 +2321,26 @@ def _component_ids():
         yield from getattr(_b.data,kind,())
 
 
-def _dirty_components(entries, previous, targets, found):
+def _component_plan(entries, previous, targets, found):
     # Follow prerequisites when a block is requested. Only a rebuild
     # invalidates consumers, including those whose dependencies changed.
     deps = {name:inputs for name,inputs,_,_ in entries}
     consumers = {name:set() for name in deps}
-    stale = set(targets)
+    reasons = {name:[] for name in deps}
+    rebuilt = {name:set() for name in deps}
     for name,inputs,digest,_ in entries:
         old = previous.get(name,{})
         for source in set(inputs).union(old.get('deps',())):
             if source in consumers:
                 consumers[source].add(name)
-        if digest!=old.get('digest') or any(t not in found for t in old.get('ids',{})):
-            stale.add(name)
+        if name in targets:
+            reasons[name].append('requested')
+        if not old:
+            reasons[name].append('new')
+        elif digest!=old['digest']:
+            reasons[name].append('source or inputs changed')
+        if any(token not in found for token in old.get('ids',{})):
+            reasons[name].append('missing data')
 
     pending = set(targets or deps)
     visited,dirty = set(),set()
@@ -1226,14 +2349,20 @@ def _dirty_components(entries, previous, targets, found):
         if name not in visited:
             visited.add(name)
             pending.update(deps[name])
-        if name in stale and name not in dirty:
+        if name not in dirty and (reasons[name] or rebuilt[name]):
             dirty.add(name)
-            stale.update(consumers[name])
+            for consumer in consumers[name]:
+                rebuilt[consumer].add(name)
             pending.update(consumers[name])
     for name,old in previous.items():
         if name not in deps and dirty.intersection(old['deps']):
             raise ValueError(f'Include dependent component {name} in this build')
-    return dirty
+    plan = {}
+    for name in deps:
+        reasons[name].extend('rebuilt '+source for source in sorted(rebuilt[name]))
+        status = 'built' if name in dirty else ('kept' if name in previous else 'skipped')
+        plan[name] = dict(status=status,reasons=reasons[name] or ['unchanged'])
+    return plan
 
 
 def _replacement_ids(scene,previous,dirty,found):
@@ -1260,6 +2389,7 @@ def _replacement_ids(scene,previous,dirty,found):
 
 def _rebuild(entries, options):
     import json
+    from time import perf_counter
     from uuid import uuid4
     scene = _b.context.scene
     previous = _components()
@@ -1273,20 +2403,28 @@ def _rebuild(entries, options):
     for item in _component_ids():
         if not item.library and _owned in item:
             found.setdefault(item[_owned],[]).append(item)
-    dirty = _dirty_components(entries,previous,targets,found)
+    plan = _component_plan(entries,previous,targets,found)
+    result = dict(built=[],kept=[],skipped=[])
+    for name,decision in plan.items():
+        result[decision['status']].append(name)
+    dirty = set(result['built'])
     remove = _replacement_ids(scene,previous,dirty,found)
     if dirty and 'backup' in options:
         options['backup']()
     if remove:
         _b.data.batch_remove(ids=remove)
-    built,kept,skipped = [],[],[]
     for name,deps,digest,build in entries:
         if name not in dirty:
-            (kept if name in previous else skipped).append(name)
             continue
         before = {item.session_uid for item in _component_ids()}
-        build()
-        _b.context.view_layer.update()
+        start = perf_counter()
+        try:
+            build()
+            _b.context.view_layer.update()
+        except Exception as exc:
+            exc.add_note(f'Failed component: {name}')
+            raise
+        elapsed = perf_counter()-start
         refs = {}
         for item in _component_ids():
             if item.library or item.session_uid in before:
@@ -1297,7 +2435,10 @@ def _rebuild(entries, options):
         if not refs:
             raise ValueError(f'Component {name} must create new data')
         previous[name] = dict(deps=deps,digest=digest,ids=refs)
-        built.append(name)
-    if built:
+        if options.get('explain'):
+            plan[name].update(ms=round(elapsed*1000,3),created=len(refs))
+    if dirty:
         scene[_registry] = json.dumps(previous)
-    return dict(built=built,kept=kept,skipped=skipped)
+    if options.get('explain'):
+        result['diagnostics'] = plan
+    return result

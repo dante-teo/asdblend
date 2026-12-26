@@ -1,4 +1,4 @@
-# asdblend 0.3.0
+# asdblend 0.4.0
 
 Build, inspect and revise Blender scenes from an agent or the terminal. Keep Blender open across edits, or compile .asdb into standalone Python. Use native Blender objects throughout. When a helper is missing, put any Python implementation or import inside `py { ... }` and call it immediately.
 
@@ -8,6 +8,28 @@ patch = near(head,(.34,-.66,0),.32)
 deform(patch,(0,-2cm,0),key:"Cheek")
 assign(head,procedural(#c87c64,#edaa89,scale:90,bump:.2mm))
 ```
+
+## Build an animated character
+
+![Finch, a station courier rendered from four cameras](docs/courier.png)
+
+[Finch](examples/courier.asdb) uses an editable skeleton, a jacket fitted to the same surface as the tunic, swept hair locks, a repeating walk and instanced architecture. [Follow the modeling recipes](docs/procedural.md) or inspect the [revision benchmark](docs/character-benchmark.md).
+
+Use this checkout for 0.4.0 until the release and Homebrew update are published. With the prerequisites below, run these commands from the project root with unused output names.
+
+```sh
+pnpm install
+pnpm build
+./dist/cli.js run examples/courier.asdb --threads 1 --output finch.blend
+./dist/cli.js preview finch.blend --frame 4 --views Front,Quarter,Rear,Detail --size 128x128 --output finch.png
+./dist/cli.js inspect finch.blend --object Finch --fields clips,bones --frame 8
+./dist/cli.js inspect finch.blend --object Pylons --fields instanceCount,dependencies --json
+./dist/cli.js api --search "tapered hair locks" --examples
+```
+
+The `Pylons` inspection reports nine placements and identifies the source object. The opposite row is a separate batch named `Pylons.001`. See [how instance counts work](docs/procedural.md#repeat-geometry).
+
+To follow edits in a local Blender session, run `./dist/cli.js watch examples/courier.asdb --start --explain --preview draft.png --views Front,Quarter --size 96x96`. Press Ctrl-C to finish watching. Use `session save new.blend` before `session stop` to keep the changes. See [watch mode](docs/live.md#watch-a-source-file) for recovery and output naming.
 
 ## Try the live workflow
 
@@ -29,7 +51,7 @@ printf '%s\n' 'lookup("Hair").data.bevel_depth=2cm' | ./dist/cli.js exec - --ato
 
 The comparison uses the Front camera for both renders, even if a timeline marker selects another camera. To try another edit from the same starting point, run `./dist/cli.js session rollback original` before stopping. You can reuse `--before original` with a fresh output path.
 
-The [live guide](docs/live.md) covers regional renders, reference overlays and image queries. For animation, see [how to inspect a keyed frame while preserving a live edit](docs/live.md#check-an-animated-property). The [portrait example](examples/portrait.asdb) uses [components](docs/language.md#components) to rebuild changed parts and their declared dependents. New helpers include `loft`, `near`, `deform`, `paint`, `procedural`, `scatter`, `groom` and `alignCamera`. Run `./dist/cli.js api NAME` for signatures and examples.
+The [live guide](docs/live.md) covers regional renders, reference overlays and image queries. For animation, see [how to inspect a keyed frame while preserving a live edit](docs/live.md#check-an-animated-property). The [portrait example](examples/portrait.asdb) uses [components](docs/language.md#components) to rebuild changed parts and their declared dependents. The portrait uses `loft`, `near`, `deform`, `paint`, `procedural`, `scatter`, `groom` and `alignCamera`. Run `./dist/cli.js api NAME` for signatures and examples.
 
 ## Install with Homebrew
 
@@ -39,7 +61,7 @@ asdblend --version
 asdblend doctor
 ```
 
-Check the installed version. The live workflow requires 0.3.0 or later. Use the checkout commands above if the tap still ships an older build. Homebrew supplies Node and Python. Install Blender separately for execution. If Blender is outside your PATH, set `BLENDER` to its executable. On macOS the standard app path is `/Applications/Blender.app/Contents/MacOS/Blender`.
+Check the installed version. Basic sessions require 0.3.0 or later. Watch mode and the courier require 0.4.0. Use the checkout commands above if the tap still ships an older build. Homebrew supplies Node and Python. Install Blender separately for execution. If Blender is outside your PATH, set `BLENDER` to its executable. On macOS the standard app path is `/Applications/Blender.app/Contents/MacOS/Blender`.
 
 ```sh
 brew update
@@ -99,13 +121,13 @@ Install the optional [Agent Skill](skills/asdblend/SKILL.md) separately from Git
 pnpm dlx skills add dante-teo/asdblend --skill asdblend -a codex
 ```
 
-Alternatively use `npx skills add dante-teo/asdblend --skill asdblend -a codex`. The skill provides instructions for agents. It does not install Blender or the compiler. See [verification instructions](docs/compatibility.md#reproduce-the-verification) for testing the archive and local skill in isolation.
+The skill provides instructions for agents. It does not install Blender or the compiler. See [verification instructions](docs/compatibility.md#reproduce-the-verification) for testing the archive and local skill in isolation.
 
 ## Measured authoring cost
 
-The [five-edit replay](docs/workflow-benchmark.md) checks the same portrait revisions with direct Blender Python, 0.2.1 and the live CLI. On the tested Mac, the median time for five edits fell from 4.54 seconds with 0.2.1 to 1.32 seconds with 0.3.0. Both used five CLI calls. The first preview took about 0.9 seconds in both versions. Subsequent revisions averaged 901 ms with 0.2.1 and 100 ms in the live session. These scripted runs used 48 × 48 previews and omitted `--frame`. See the [agent trial protocol](docs/agent-benchmark.md) for recording actual model usage and retries.
+The [five-edit portrait replay](docs/workflow-benchmark.md) checks the same revisions with Blender Python, 0.2.1 and the live CLI. The [character comparison](docs/character-benchmark.md) measures five revisions against 0.3.0 on a common saved scene. These are scripted checks. See the [agent trial protocol](docs/agent-benchmark.md) to measure actual model usage and retries.
 
-Across [20 paired examples](docs/benchmarks.md), the sources used 411 tokens in asdblend and 1,177 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. The report separates one-time documentation and library costs from source tokens.
+Across [24 paired examples](docs/benchmarks.md), the sources used 565 tokens in asdblend and 1,587 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. Mixed standalone scripts embed the full runtime, about 108 KB in this version. The benchmark separates that cost from the source tokens. Pure Python blocks skip the library and live sessions preload it once.
 
 [Language](docs/language.md) · [API](docs/api.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Tests and limits](docs/compatibility.md) · [Homebrew releases](docs/releases.md)
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { session, printReport, type Options } from "./session.js";
+import { compileEdit, session, printReport, type Options } from "./session.js";
 import { compile } from "./compiler.js";
+import { api } from "./api.js";
+import { watch } from "./watch.js";
 import { parseArgs } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { spawn, spawnSync } from "node:child_process";
@@ -21,8 +23,10 @@ const runtime = new URL("../runtime.py", import.meta.url);
 const help = `asdblend ${version}
 doctor [--blender path] [--devices] [--json]
 session start [base.blend] [--threads N] | status | checkpoint [name] | rollback [name] | save new.blend | stop
-exec source.asdb|- [--component name] [--atomic] [--no-lib] [--start [--input base.blend]]
+exec source.asdb|- [--component name] [--explain] [--atomic] [--no-lib] [--start [--input base.blend]]
   [--preview new.png] [--object name --fields keys,origin] [--output new.blend] [--stop]
+watch source.asdb [--start [--input base.blend]] [--component name] [--explain] [--stop]
+  [--preview new.png --views names --size N|WxH] (atomic edits, numbered PNGs, Ctrl-C to end)
 inspect [file.blend] [--find glob] [--object name | --camera] [--frame N] [--fields a,b]
   [--changed] [--shared] [--at x,y] [--region x,y,w,h] [--dependents name] [--landmarks names] [--components]
 preview [file.blend] [--object name | --region x,y,w,h] [--padding 10%] [--views names] [--columns N]
@@ -157,6 +161,7 @@ async function main() {
       stop: bool,
       preview: str,
       component: str,
+      explain: bool,
       atomic: bool,
       components: bool,
       changed: bool,
@@ -284,16 +289,17 @@ async function main() {
       }
     }
   }
-  if (cmd === "exec") {
+  if (cmd === "exec" || cmd === "watch") {
     allowed(
       v,
       "session",
       "component",
+      "explain",
       "atomic",
       "no-lib",
       "start",
       "stop",
-      "output",
+      ...(cmd === "exec" ? ["output"] : []),
       "preview",
       "fields",
       "object",
@@ -308,19 +314,17 @@ async function main() {
       review(comparison.some((k) => k in v));
       v.preview = destination(v.preview, ".png");
     }
-    if (extra.length || !(file === "-" || file?.endsWith(".asdb")))
+    if (
+      extra.length ||
+      !((cmd === "exec" && file === "-") || file?.endsWith(".asdb"))
+    )
       throw Error(help);
-    const compiled = compile(
-      readFileSync(file === "-" ? 0 : file, "utf8"),
-      !v["no-lib"],
-      true,
-    );
-    if (v.component && !compiled.components.includes(v.component))
-      throw Error("Unknown component " + v.component);
-    return session(cmd, v, blender, {
-      ...compiled,
-      file: resolve(file === "-" ? "stdin.asdb" : file),
-    });
+    if (cmd === "watch") {
+      if (v.stop && !v.start) throw Error("watch --stop requires --start");
+      return watch(file, v, blender);
+    }
+    const source = readFileSync(file === "-" ? 0 : file, "utf8");
+    return session(cmd, v, blender, compileEdit(file, source, v));
   }
   if (
     ["inspect", "preview", "compare"].includes(cmd) ||
@@ -411,31 +415,9 @@ async function main() {
   }
   if (cmd === "api") {
     const source = readFileSync(runtime, "utf8");
-    const marker = "# Category: ";
-    const search = v.search?.toLowerCase();
-    const entries = [
-      ...source.matchAll(
-        /^def ((\w+)\([^\n]*\)):\n    """(.*?) \| (.*?)"""/gms,
-      ),
-    ]
-      .map((match) => {
-        const [, signature, name, details, example] = match;
-        const header = source.lastIndexOf(marker, match.index);
-        const start = header < 0 ? 0 : header + marker.length;
-        const category = source.slice(start, source.indexOf("\n", start));
-        return { category, name, signature, details, example };
-      })
-      .filter(
-        (e) =>
-          (!file || file === e.name) &&
-          (!v.category || e.category === v.category) &&
-          (!search ||
-            [e.signature, e.details, e.category]
-              .join(" ")
-              .toLowerCase()
-              .includes(search)),
-      );
-    if (!entries.length) throw Error("Unknown API " + file);
+    const entries = api(source, file, v.category, v.search);
+    if (!entries.length)
+      throw Error("Unknown API " + (file ?? v.search ?? v.category));
     return console.log(
       v.json
         ? JSON.stringify(entries)

@@ -33,6 +33,16 @@ Colors decode six sRGB digits using the standard piecewise transfer function and
 
 Use o@cheek.L for a literal group name or o@group(name) for dynamic names. Both call select. Python can construct the same (object, index-weight dict) tuple directly. Refresh after topology or group changes.
 
+## Functions as shape inputs
+
+Functions pass through the ordinary call syntax. See [procedural recipes](procedural.md) for profiles, paths, surfaces and animation tracks. For example a radius function can taper a pipe.
+
+```text
+fn radiusAt(t) { return mix(3cm,1cm,t) }
+guide=spline([(0,0,0),(.1,0,.6),(.7,.3,1)])
+pipe=tube(guide,radius:radiusAt)
+```
+
 ## One Python boundary
 
 ```

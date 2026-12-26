@@ -1,6 +1,6 @@
 {
   "name": "asdblend",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Compact Blender authoring language compiling to standalone Python",
   "license": "MIT",
   "repository": {
@@ -19,6 +19,7 @@
     "test": "pnpm build && node --test --test-concurrency=1 tests/*.mjs",
     "bench:agent": "node bench/workflow.mjs",
     "bench:workflow": "pnpm build && node bench/workflow.mjs",
+    "bench:character": "pnpm build && node bench/character.mjs",
     "bench": "pnpm build && node bench/run.mjs",
     "archive": "pnpm build && sh scripts/archive.sh"
   },

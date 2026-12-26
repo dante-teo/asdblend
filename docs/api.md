@@ -8,9 +8,10 @@ Use `asdblend api` for signatures, `asdblend api NAME` for an example, or add `-
 asdblend api --category animation --examples
 asdblend api --search socket --json
 asdblend api render
+asdblend api --search "repeat objects along curve" --examples
 ```
 
-Categories are `values`, `scene`, `geometry`, `spatial`, `animation`, `camera`, `material`, `grooming`, `lighting` and `render`. Search matches text in the signature, description and category without regard to case. JSON returns an array with `name`, `category`, `signature`, `details` and `example` for each match. Examples can depend on a particular scene or input file. See the [worked example](workflows.md) for a complete edit.
+Categories are `values`, `scene`, `geometry`, `spatial`, `animation`, `camera`, `material`, `grooming`, `lighting`, `render`, `paths`, `sections`, `surfaces`, `instancing` and `rigging`. Search ranks exact names and case-insensitive text in the signature, description and category first. It also matches all terms across local modeling keywords and descriptions, including simple plural forms. See the [procedural recipes](procedural.md). JSON returns an array with `name`, `category`, `signature`, `details` and `example` for each match. Examples can depend on a particular scene or input file. See the [worked example](workflows.md) for a complete edit.
 
 ## Editing a weighted region
 
@@ -554,6 +555,406 @@ Fit lens or orthographic scale and XY shift by least squares to top-left referen
 
 ```text
 error=alignCamera(lookup("Camera"),[(-1,0,0),(1,0,0)],[(80,90),(200,90)],size:(320,180))
+```
+
+## mix(a, b, t)
+
+Linear interpolation, including extrapolation. Return a scalar or a tuple for equal-length sequences.
+
+```text
+p=mix((0,0,0),(1,2,3),.5)
+```
+
+## clamp(x, low=0, high=1)
+
+Limit a finite scalar to the inclusive ordered range.
+
+```text
+w=clamp(1.5)
+```
+
+## remap(x, a, b, c, d)
+
+Map scalar x from [a,b] to [c,d] without clamping. Reversed ranges allowed.
+
+```text
+degrees=remap(.25,0,1,-90,90)
+```
+
+## smoothstep(a, b, x)
+
+Cubic transition from 0 at a to 1 at b, clamped outside. Reversed edges allowed.
+
+```text
+w=smoothstep(0,1,.3)
+```
+
+## profile(points, mode='smooth')
+
+Return a scalar function through increasing (t,value) pairs. Shape-preserving cubic or linear interpolation, constant past endpoints.
+
+```text
+width=profile([(0,.2),(.5,1),(1,0)])
+w=width(.7)
+```
+
+## spline(points, closed=False, mode='smooth', samples=24)
+
+Return path(t) as XYZ Vector by normalized arc length, t in [0,1]. Centripetal Catmull-Rom with samples chords per span, or linear. Read path.length in BU and path.closed. Omit repeated closing point.
+
+```text
+path=spline([(0,0,0),(.5,0,1),(1,0,1)])
+mid=path(.5)
+```
+
+## pathPoints(path, count)
+
+Sample a normalized path evenly in parameter space. spline uses distance. Closed paths omit the duplicate endpoint. Return XYZ Vectors.
+
+```text
+pts=pathPoints(spline([(0,0,0),(1,2,0)]),12)
+```
+
+## tangentAt(sample, u, v=None, axis='u')
+
+Return unit tangent Vector by finite difference on path(u) or surface(u,v) along u or v in [0,1].
+
+```text
+direction=tangentAt(spline([(0,0,0),(1,1,0)]),.5)
+```
+
+## loftSurface(sections, mode='smooth')
+
+Return wrapped surface(u,v) through ascending elliptical rings (z,rx,ry) or (x,y,z,rx,ry). u makes one turn from +X, v interpolates height from 0 to 1.
+
+```text
+body=loftSurface([(0,.4,.3),(.5,.28,.2),(1,.4,.25)])
+torso=grid(32,16,body,wrap:True)
+```
+
+## normalAt(surface, u, v)
+
+Return normalized surface tangent cross product (u cross v) as Vector, matching grid winding. Reject singularities.
+
+```text
+n=normalAt(loftSurface([(0,1,1),(1,1,1)]),.25,.5)
+```
+
+## offsetAt(surface, u, v, distance)
+
+Return surface point displaced by signed normal distance in local BU.
+
+```text
+p=offsetAt(loftSurface([(0,1,1),(1,1,1)]),0,.5,2cm)
+```
+
+## offsetSurface(surface, distance)
+
+Return a parallel surface for clothing following body contours. Distance in local BU or distance(u,v). No collision correction.
+
+```text
+body=loftSurface([(0,.4,.3),(1,.35,.28)])
+coat=grid(32,16,offsetSurface(body,2cm),wrap:True)
+```
+
+## surfacePatch(surface, u=(0,1), v=(0,1))
+
+Return a sub-surface by mapping normalized coordinates into u and v ranges. Each v bound may be a function of remapped u, e.g. a jacket hem.
+
+```text
+body=loftSurface([(0,1,1),(1,1,1)])
+panel=grid(16,12,surfacePatch(body,u:(.1,.6),v:(.2,.8)))
+```
+
+## polygon(points)
+
+Return a simple counterclockwise XY section in local BU, preserving the first point as seam. No closing duplicate.
+
+```text
+tri=polygon([(0,0),(1,0),(.5,1)])
+```
+
+## ellipse(rx, ry, resolution=24)
+
+Return counterclockwise XY section with positive radii in BU, starting on +X.
+
+```text
+section=ellipse(2cm,5mm,12)
+```
+
+## roundedRect(width, height, radius, segments=4)
+
+Return centered counterclockwise XY section in BU with segments per quarter-circle.
+
+```text
+section=roundedRect(.6,.4,5cm)
+```
+
+## extrude(shape, depth, holes=(), name='Extrusion')
+
+Extrude a simple XY polygon from z=0 to positive depth in BU. Optional disjoint interior hole polygons. Return capped mesh Object.
+
+```text
+plate=extrude(roundedRect(1,.5,.05),.1,holes:[ellipse(.1,.1)])
+```
+
+## bridge(loopA, loopB, caps=False, name='Bridge')
+
+Bridge two equally sized closed XYZ loops in matching order with quads. First seam connects to first seam. Return mesh Object.
+
+```text
+part=bridge([(0,0,0),(1,0,0),(0,1,0)],[(0,0,1),(1,0,1),(0,1,1)])
+```
+
+## loftProfiles(sections, resolution=None, caps=True, name='Profiles')
+
+Join ascending (z,XY section) rings with quads. Match seams at first points. Equal counts keep corners by default, other counts resample by perimeter to resolution or largest count. Return mesh Object.
+
+```text
+hull=loftProfiles([(0,ellipse(.4,.3)),(1,roundedRect(.6,.5,.1))],resolution:48)
+```
+
+## revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution')
+
+Lathe (radius,z) pairs about +Z from +X in radians. Use bottom-to-top order. Endpoints may lie on the axis. Full turns weld the seam, partial turns can cap both cuts. Return mesh Object.
+
+```text
+vase=revolve([(0,0),(.3,0),(.4,.3),(.2,.6)],caps:False)
+```
+
+## sweep(path, section, scale=1, twist=0, resolution=32, caps=True, axis=None, name='Sweep')
+
+Sweep a closed XY section along path(t) with transported frames. Scalar or scale(t), zero only at open tips. Total twist in radians. Optional initial X axis projected across path. Return mesh Object with resolution rings.
+
+```text
+path=spline([(0,0,1),(.2,0,.5),(.1,0,0)])
+lock=sweep(path,ellipse(3cm,8mm),scale:profile([(0,.6),(.3,1),(1,0)]),twist:30deg)
+```
+
+## tube(path, radius=.01, segments=12, resolution=32, caps=True, name='Tube')
+
+Sweep a circular section with positive radius in BU or radius(t). Return mesh Object.
+
+```text
+pipe=tube(spline([(0,0,0),(.5,0,1)]),radius:6mm)
+```
+
+## ribbon(path, width, twist=0, resolution=32, axis=None, name='Ribbon')
+
+Create an open strip with transported width axis, positive full width in BU or width(t), total twist in radians. Return quad mesh Object.
+
+```text
+strap=ribbon(spline([(0,0,0),(0,0,1)]),width:3cm)
+```
+
+## duplicate(obj, linked=True, name=None)
+
+Link a copy of an Object in the current collection. Share object data by default or copy it with linked:False. Materials and actions stay shared. Return Object.
+
+```text
+copy=duplicate(lookup("Cube"),linked:False)
+```
+
+## instances(obj, roots, align=None, scale=1, seed=0, name='Instances')
+
+Instance local source geometry on world XYZ points or scatter roots without moving or hiding the original. align:'normal' aims +Z. Scalar scale or seeded (min,max). Return one Geometry Nodes Object.
+
+```text
+batch=instances(lookup("Cube"),scatter(sphere(),100),align:"normal",scale:(.01,.04),seed:7)
+```
+
+## radialArray(obj, count, radius, center=(0,0,0), angle=_math.tau, name='Radial')
+
+Instance local geometry around world +Z at radius BU, +X outward. Full turn omits duplicate, partial arc includes ends. Return one Geometry Nodes Object.
+
+```text
+array=radialArray(box(.2,.1,.6),12,2)
+```
+
+## alongPath(obj, path, count, align=True, name='AlongPath')
+
+Repeat local source geometry along a world path at count samples. Aim +Z along tangent by default. Return one Geometry Nodes Object.
+
+```text
+batch=alongPath(lookup("Cube"),spline([(0,0,0),(0,0,8)]),4)
+```
+
+## armature(name='Rig')
+
+Link an empty editable armature Object at world origin without changing selection.
+
+```text
+rig=armature("Pilot")
+```
+
+## bone(rig, name, head, tail, parent=None, connected=False, roll=0, deform=True)
+
+Create one rest bone in armature-local BU with XYZ pose rotation, optional parent name, connection and roll in radians. Return stable name for later edits.
+
+```text
+rig=armature()
+root=bone(rig,"Root",(0,0,0),(0,0,1))
+bone(rig,"Tip",(0,0,1),(0,0,2),parent:root,connected:True)
+```
+
+## mirrorBones(rig, axis='X', source='.L', target='.R')
+
+Mirror rest positions, roll orientation, parent links, connect and deform flags by name suffix across local X, Y or Z. Return new names.
+
+```text
+rig=armature()
+bone(rig,"Arm.L",(.1,0,1),(.6,0,1))
+right=mirrorBones(rig)
+```
+
+## attach(obj, rig, bone, keepWorld=True)
+
+Rigidly parent an unparented Object to an ordinary pose bone, preserving current world transform by default. Return Object.
+
+```text
+rig=armature()
+bone(rig,"Head",(0,0,1),(0,0,2))
+attach(sphere(),rig,"Head")
+```
+
+## bind(obj, rig, weights='automatic')
+
+Parent a free mesh to rig with an Armature modifier. Blender automatic heat weights need a single-user mesh with no matching groups. Use 'existing' for authored bone groups. Return modifier.
+
+```text
+rig=armature()
+bone(rig,"Root",(0,0,-.8),(0,0,.8))
+skin=bind(sphere(),rig)
+```
+
+## transferWeights(source, target, groups=None)
+
+Interpolate vertex groups at nearest world-space base mesh triangles onto a single-user mesh. All groups or a list of names. Refuse name collisions. Return created groups.
+
+```text
+src=plane(1,1)
+region(src,"Root",[0,1,2,3])
+transferWeights(src,plane(.8,.8))
+```
+
+## pose(rig, bone, rotation=None, location=None, scale=None)
+
+Set optional local pose transforms on a named bone. Rotation uses XYZ Euler radians. Return PoseBone.
+
+```text
+rig=armature()
+bone(rig,"Root",(0,0,0),(0,0,1))
+pose(rig,"Root",rotation:(15deg,0,0))
+```
+
+## ik(rig, bone, target, chain=2, pole=None, angle=0)
+
+Add an inverse kinematics constraint targeting an Object with optional pole Object and pole angle in radians. Chain 0 includes all ancestors. Return constraint.
+
+```text
+rig=armature()
+bone(rig,"Tip",(0,0,0),(0,0,1))
+ik(rig,"Tip",lookup("Cube"),chain:1)
+```
+
+## clip(name, frames, loop=False)
+
+Make a reusable native Action spanning frame 1 through frames+1 (duration in frame intervals). Loop tracks close at the last sample. Add tracks before play.
+
+```text
+walk=clip("Walk",24,loop:True)
+```
+
+## track(action, owner, bone, path, values, interpolation='LINEAR')
+
+Add a scalar or vector channel to an unused clip from increasing (frame,value) pairs. Use a bone name or None for the owner. Loop tracks start at 1 and close automatically. Return Action.
+
+```text
+a=clip("Bounce",24,loop:True)
+track(a,lookup("Cube"),None,"location.z",[(1,0),(13,1)])
+```
+
+## bakeTrack(action, owner, bone, path, sample, step=1, interpolation='LINEAR')
+
+Sample a function of normalized time every step frames, including the end for non-loops. Use None for object channels. Return Action.
+
+```text
+fn lift(t) { return 4*t*(1-t) }
+a=bakeTrack(clip("Jump",16),lookup("Cube"),None,"location.z",lift)
+```
+
+## play(owner, action, start=1, repeat=1)
+
+Schedule a clip in a new native NLA track at integer start for 1–1000 repetitions, without extrapolation. Return NlaStrip.
+
+```text
+cube=lookup("Cube")
+a=clip("Slide",12)
+track(a,cube,None,"location.x",[(1,0),(13,1)])
+strip=play(cube,a)
+```
+
+## blendClips(owner, first, second, overlap, start=1)
+
+Crossfade matching clip channels over a positive integer overlap in frames. Return two NLA strips.
+
+```text
+o=lookup("Cube")
+a=track(clip("Up",12),o,None,"location.z",[(1,0),(13,1)])
+b=track(clip("Down",12),o,None,"location.z",[(1,1),(13,0)])
+strips=blendClips(o,a,b,4)
+```
+
+## colorRamp(source, stops, interpolation='LINEAR')
+
+Add a Color Ramp node in a material, world or tree with 2–32 increasing (position,RGBA) stops in [0,1]. Return Node.
+
+```text
+m=material()
+ramp=colorRamp(m,[(0,#000000),(1,#ffffff)])
+```
+
+## gradient(source, stops, axis='Z', interpolation='LINEAR')
+
+Return a Color Ramp node driven by generated X, Y or Z in a material. Connect its Color output to a shader.
+
+```text
+m=material()
+g=gradient(m,[(0,#271957),(1,#ef9640)])
+link(g,"Color",findNode(m,"ShaderNodeBsdfPrincipled"),"Base Color")
+```
+
+## fresnel(source, ior=1.5)
+
+Add and return a Fresnel node with scalar IOR. Connect Fac to drive a viewing-angle effect.
+
+```text
+m=material()
+link(fresnel(m),"Fac",findNode(m,"ShaderNodeBsdfPrincipled"),"Coat Weight")
+```
+
+## toon(base, shadow=(.04,.03,.06,1), steps=3, direction=(-.4,-.7,.6), name='Toon')
+
+Create a cel-shaded Material with 2–32 emission bands from world normal dot fixed light direction. Independent of scene lights and shadows.
+
+```text
+assign(smooth(sphere()),toon(#f2c8ad,shadow:#c98c80,steps:3))
+```
+
+## outline(obj, width=.005, color=(.01,.01,.01,1))
+
+Append an inverted hull outline on a single-user mesh. Width is in local BU. Appends an ink material and creates a base slot if missing. Return Solidify modifier.
+
+```text
+ink=outline(smooth(sphere()),width:1cm,color:#171625)
+```
+
+## rimLight(at, target=(0,0,0), power=500, color=(1,1,1,1), size=1)
+
+Aim a native area light from a chosen back or side position toward a world XYZ or Object target. Size in BU. Return light Object.
+
+```text
+rim=rimLight((1,2,3),target:lookup("Cube"),power:300,color:#bceaff)
 ```
 
 ## Render destinations
