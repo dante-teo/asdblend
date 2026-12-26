@@ -35,6 +35,32 @@ py {
 
 Check `object.lens` for 45 mm at frame 1 and 60 mm at frame 21. The source file still has 52 mm at frame 21. For your own scene, check the object name and shared data before editing.
 
+## Follow a running job
+
+Save this as `camera.asdb`. It uses the default camera in a fresh scene. The two camera data edits go together so they finish before Blender can share the action with the camera object.
+
+```text
+cam = lookup("Camera")
+py {
+    print("Keying lens and focus", flush=True)
+}
+keys(cam.data,"lens",[(1,35),(24,50)])
+keys(cam.data,"dof.focus_distance",[(1,3),(24,4)])
+py {
+    print("Keying camera position", flush=True)
+}
+keys(cam,"location.x",[(1,0),(24,1)])
+```
+
+```sh
+./dist/cli.js run camera.asdb --stream --threads 1 --output camera.blend
+./dist/cli.js inspect camera.blend --camera --frame 24 --json
+```
+
+At frame 24, check that `object.lens` is 50 and the first component of `object.local` is 1. Under `object.dataAnimation`, look for both `lens` and `dof.focus_distance` with frames `[1, 24]`. Keying the focus distance leaves the depth of field enable switch unchanged.
+
+`flush=True` makes Python send each message immediately. Blender can also write its own logs. If you launch the CLI from another process, read both stdout and stderr as they arrive and wait for the exit code before using the saved file. Closing a log reader leaves the job running. See [output and cancellation](compatibility.md#output-and-cancellation) for how to stop it.
+
 ## Reading inspection results
 
 Start with the summary. Use `--find` with a quoted, case-insensitive glob, then `--object` with an exact scene name or `--camera` for the active camera. Add `--frame` to evaluate a particular frame and `--json` for machine-readable output.
@@ -73,6 +99,14 @@ Pass the Blender data-block that owns the property. For instance, `cam` owns `lo
 Blender can reuse a key within 0.01 frame of the requested time. Interpolation follows the updated key. For removal, inclusive endpoints use Blender’s single-precision frame coordinates. Removal leaves empty curves in place.
 
 **Order matters for shared actions.** Blender 5.3.1 can put camera transforms and lens animation in two slots of one action. Once both owners use that action, `keys` and `clearKeys` reject further edits to it. In a new scene, finish edits on the first owner before keying the second. For existing shared actions, inspect the slots in Blender and use native Python for deliberate slot-specific edits.
+
+For example, moving the position edit between the lens and focus edits in the [camera walkthrough](#follow-a-running-job) can produce this error on the focus line.
+
+```text
+ValueError: Cannot edit action "CameraAction": shared action with 2 real users (owner=CAMERA, slot=CACamera)
+```
+
+Here `CAMERA` identifies the camera data. The camera object uses a different slot in the same action. The count excludes Blender’s fake user, which keeps an action saved even when nothing uses it. If the action has a single user, check the specific reason reported for the layer count, strip count, missing slot or NLA tweak mode.
 
 These helpers support a single-user active action with one layer, one strip and an active slot outside tweak mode. Editing a shared data-block still affects its users. Inspect data users first. As with native Python, errors can leave earlier operations in memory.
 

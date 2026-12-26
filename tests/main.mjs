@@ -1,8 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
-import { resolve } from "node:path";
+import { once } from "node:events";
+import { spawn, execFileSync } from "node:child_process";
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
+import { dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { lex, parse, compile } from "../dist/compiler.js";
 const dir = mkdtempSync(tmpdir() + "/asdtest-");
@@ -165,6 +172,206 @@ assert {n.image.colorspace_settings.name for n in nodes.nodes if n.type=='TEX_IM
     () => run(cli, "run", "fail.asdb", "--threads", "1"),
     (e) => e.stderr.includes("fail.asdb:2"),
   );
+});
+test("stream forwards flushed output on both channels before Blender exits", async () => {
+  put(
+    "progress.asdb",
+    `py {
+    import sys, time, pathlib
+    print("BEGIN-✓", flush=True)
+    print("WARNING-✓", file=sys.stderr, flush=True)
+    for _ in range(500):
+        if pathlib.Path("received").exists():
+            break
+        time.sleep(.01)
+    else:
+        raise AssertionError("logs never arrived")
+    print("END-✓", flush=True)
+}`,
+  );
+  const child = spawn(
+    cli,
+    [
+      "run",
+      "progress.asdb",
+      "--threads",
+      "1",
+      "--stream",
+      "--output",
+      "progress.blend",
+    ],
+    { cwd: dir },
+  );
+  let out = "",
+    err = "",
+    acknowledged = false;
+  function acknowledge() {
+    if (!acknowledged && out.includes("BEGIN-✓") && err.includes("WARNING-✓")) {
+      acknowledged = true;
+      put("received", "");
+    }
+  }
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    out += chunk;
+    acknowledge();
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => {
+    err += chunk;
+    acknowledge();
+  });
+  const [status] = await once(child, "close");
+  assert.equal(status, 0, out + err);
+  assert.deepEqual(out.match(/(BEGIN|WARNING|END)-✓/g), ["BEGIN-✓", "END-✓"]);
+  assert.deepEqual(err.match(/(BEGIN|WARNING|END)-✓/g), ["WARNING-✓"]);
+  assert.throws(
+    () => run(cli, "check", "progress.asdb", "--stream"),
+    /requires run/,
+  );
+});
+
+test("stream waits for Blender cancellation before cleaning up", async () => {
+  put(
+    "cancel.asdb",
+    `py {
+    import os, pathlib, signal, time
+    def stop(signum, frame):
+        time.sleep(.1)
+        assert pathlib.Path(__file__).exists()
+        pathlib.Path("stopped").write_text(__file__)
+        os._exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    print("READY", flush=True)
+    time.sleep(4)
+}`,
+  );
+  const child = spawn(
+    cli,
+    [
+      "run",
+      "cancel.asdb",
+      "--threads",
+      "1",
+      "--stream",
+      "--output",
+      "cancel.blend",
+    ],
+    { cwd: dir },
+  );
+  let out = "",
+    err = "";
+  child.stderr.on("data", (chunk) => (err += chunk));
+  child.stdout.on("data", (chunk) => {
+    const ready = out.includes("READY");
+    out += chunk;
+    if (!ready && out.includes("READY")) child.kill("SIGTERM");
+  });
+  const [status] = await once(child, "close");
+  assert.equal(status, 143, out + err);
+  const script = readFileSync(dir + "/stopped", "utf8");
+  assert.ok(!existsSync(dirname(script)));
+  assert.ok(!existsSync(dir + "/cancel.blend"));
+});
+
+test("stream drains a closed stdout or stderr while Blender finishes", async () => {
+  for (const channel of ["stdout", "stderr"]) {
+    const other = channel === "stdout" ? "stderr" : "stdout";
+    put(
+      "pipe.asdb",
+      `py {
+    import pathlib, sys, time
+    print("PIPE_READY", file=sys.${channel}, flush=True)
+    for _ in range(500):
+        if pathlib.Path("${channel}.closed").exists():
+            break
+        time.sleep(.01)
+    else:
+        raise AssertionError("reader still open")
+    print("x" * 1048576, file=sys.${channel}, flush=True)
+    print("FINISHED", file=sys.${other}, flush=True)
+    pathlib.Path("${channel}.done").write_text(__file__)
+}`,
+    );
+    const child = spawn(
+      cli,
+      ["run", "pipe.asdb", "--threads", "1", "--stream"],
+      { cwd: dir },
+    );
+    let output = "",
+      received = "";
+    child[other].on("data", (chunk) => (output += chunk));
+    child[channel].on("data", (chunk) => {
+      received += chunk;
+      if (received.includes("PIPE_READY")) {
+        child[channel].destroy();
+        put(channel + ".closed", "");
+      }
+    });
+    const [status] = await once(child, "close");
+    assert.equal(status, 0, output);
+    assert.match(output, /FINISHED/);
+    const script = readFileSync(dir + "/" + channel + ".done", "utf8");
+    assert.ok(!existsSync(dirname(script)));
+  }
+});
+
+test("camera shared action diagnostics and safe authoring order", () => {
+  const camera = 'cam=lookup("Camera")';
+  const move = 'keys(cam,"location.x",[(1,0),(24,1)])';
+  const lens = 'keys(cam.data,"lens",[(1,35),(24,50)])';
+  const focus = 'keys(cam.data,"dof.focus_distance",[(1,3),(24,4)])';
+  for (const name of ["keys", "clearKeys"])
+    assert.match(run(cli, "api", name), /single-user.*active slot/);
+  for (const edit of [focus, 'clearKeys(cam.data,"lens",1,24)']) {
+    put("camera.asdb", [camera, move, lens, edit].join("\n"));
+    for (const flags of [[], ["--stream"]]) {
+      assert.throws(
+        () => run(cli, "run", "camera.asdb", "--threads", "1", ...flags),
+        (e) => {
+          assert.equal(e.status, 1);
+          assert.match(
+            e.stdout + e.stderr,
+            /CameraAction.*shared action with 2 real users.*owner=CAMERA, slot=CACamera/,
+          );
+          assert.equal(e.stderr.match(/camera\.asdb:4\b/g)?.length, 1);
+          return true;
+        },
+      );
+    }
+  }
+  put(
+    "ordered.asdb",
+    [
+      camera,
+      lens,
+      `py {
+    cam.data.animation_data.action.use_fake_user = True
+}`,
+      focus,
+      move,
+      `py {
+    import bpy
+    bpy.context.scene.frame_set(24)
+    assert cam.location.x == 1 and cam.data.lens == 50 and cam.data.dof.focus_distance == 4
+
+    def refused(reason):
+        try:
+            clearKeys(cam, "location.x")
+        except ValueError as exc:
+            assert reason in str(exc), str(exc)
+        else:
+            raise AssertionError(reason)
+
+    action = bpy.data.actions.new("Empty")
+    cam.animation_data.action = action
+    refused("expected one layer, found 0")
+    layer = action.layers.new("Layer")
+    refused("expected one strip, found 0")
+    layer.strips.new(type="KEYFRAME")
+    refused("no active action slot")
+}`,
+    ].join("\n"),
+  );
+  run(cli, "run", "ordered.asdb", "--threads", "1", "--stream");
 });
 test("load, reacquire, edit and save a new project", () => {
   put(

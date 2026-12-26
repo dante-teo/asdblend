@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { compile } from "./compiler.js";
 import { parseArgs } from "node:util";
-import { spawnSync } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
+import { spawn, spawnSync } from "node:child_process";
 import {
   readFileSync,
   writeFileSync,
@@ -11,7 +12,7 @@ import {
   lstatSync,
 } from "node:fs";
 import { resolve, dirname, join } from "node:path";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 const version = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
 ).version;
@@ -22,7 +23,7 @@ inspect file.blend [--find glob] [--object name | --camera] [--frame N] [--json]
 api [name] [--search text] [--category name] [--examples] [--json]
 check source.asdb
 compile source.asdb [-o file.py] (default stdout)
-run source.asdb [--input base.blend] [--output new.blend] [--blender path] [--keep file.py] [--threads N]
+run source.asdb [--input base.blend] [--output new.blend] [--blender path] [--keep file.py] [--threads N] [--stream]
 --no-lib skips library injection. Trusted code only. --help --version`;
 function fresh(path: string) {
   if (lstatSync(path, { throwIfNoEntry: false }))
@@ -77,7 +78,90 @@ function printReport(
   }
 }
 
-function main() {
+function bufferedRun(
+  blender: string,
+  args: string[],
+  py: string,
+  map: number[],
+) {
+  const { error, stdout, stderr, status } = spawnSync(blender, args, {
+    encoding: "utf8",
+    maxBuffer: 128 * 1024 ** 2,
+  });
+  if (error) throw error;
+  process.stdout.write(stdout);
+  process.stderr.write(stderr);
+  return { status, locations: sourceLines(stdout + stderr, py, map) };
+}
+
+async function streamRun(
+  blender: string,
+  args: string[],
+  py: string,
+  map: number[],
+) {
+  const child = spawn(blender, args, { stdio: ["ignore", "pipe", "pipe"] });
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  let cancelled: number | undefined;
+  let timeout: NodeJS.Timeout | undefined;
+  function cancel(signal: (typeof signals)[number]) {
+    if (cancelled) return;
+    cancelled = 128 + constants.signals[signal];
+    child.kill(signal);
+    timeout = setTimeout(() => child.kill("SIGKILL"), 5000);
+  }
+  const locations = new Set<number>();
+  function scan(text: string) {
+    for (const line of sourceLines(text, py, map)) locations.add(line);
+  }
+  function forward(
+    input: NodeJS.ReadableStream,
+    output: NodeJS.WritableStream,
+  ) {
+    const decoder = new StringDecoder();
+    let pending = "";
+    // A consumer can close either pipe, even during the final diagnostic write.
+    output.on("error", (error: NodeJS.ErrnoException) => {
+      input.unpipe(output);
+      input.resume();
+      if (error.code !== "EPIPE") process.exitCode = 1;
+    });
+    input.pipe(output, { end: false });
+    input.on("data", (chunk: Buffer) => {
+      const text = pending + decoder.write(chunk);
+      const end = text.lastIndexOf("\n") + 1;
+      if (end) scan(text.slice(0, end));
+      // Keep enough for a split traceback even if a log never ends its line.
+      pending = text.slice(end).slice(-(py.length + 128));
+    });
+    input.on("end", () => scan(pending + decoder.end()));
+  }
+  for (const signal of signals) process.on(signal, cancel);
+  try {
+    forward(child.stdout, process.stdout);
+    forward(child.stderr, process.stderr);
+    let failure: Error | undefined;
+    child.on("error", (error) => {
+      failure = error;
+    });
+    await new Promise<void>((resolve) => child.once("close", () => resolve()));
+    if (failure) throw failure;
+    return { status: cancelled ?? child.exitCode, locations };
+  } finally {
+    clearTimeout(timeout);
+    for (const signal of signals) process.off(signal, cancel);
+  }
+}
+
+function* sourceLines(text: string, py: string, map: number[]) {
+  for (const [, path, line] of text.matchAll(/File "([^"]+)", line (\d+)/g)) {
+    if (path !== py) continue;
+    const source = map[Number(line) - 1];
+    if (source) yield source;
+  }
+}
+
+async function main() {
   const str = { type: "string" } as const,
     bool = { type: "boolean" } as const;
   const {
@@ -100,6 +184,7 @@ function main() {
       "no-lib": bool,
       blender: str,
       threads: str,
+      stream: bool,
       input: str,
       output: str,
       keep: str,
@@ -108,6 +193,7 @@ function main() {
   });
   if (v.version) return console.log(version);
   if (v.help || !cmd) return console.log(help);
+  if (v.stream && cmd !== "run") throw Error("--stream requires run");
   const blender = v.blender || process.env.BLENDER || "blender";
   if (cmd === "inspect" || (cmd === "doctor" && v.devices)) {
     const inspect = cmd === "inspect";
@@ -230,28 +316,19 @@ function main() {
           ';\nif os.path.lexists(p): raise FileExistsError(p)\nif "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=p,copy=True): raise RuntimeError(p)',
       );
     }
-    const r = spawnSync(blender, args, {
-      encoding: "utf8",
-      maxBuffer: 128 * 1024 ** 2,
-    });
-    if (r.error) throw r.error;
-    process.stdout.write(r.stdout);
-    process.stderr.write(r.stderr);
-    for (const m of (r.stdout + r.stderr).matchAll(
-      /File "([^"]+)", line (\d+)/g,
-    )) {
-      if (m[1] === py && map[+m[2] - 1])
-        console.error(file + ":" + map[+m[2] - 1]);
-    }
-    process.exitCode = r.status ?? 1;
-    if (!r.status && v.output && !existsSync(v.output))
+    const { status, locations } = v.stream
+      ? await streamRun(blender, args, py, map)
+      : bufferedRun(blender, args, py, map);
+    for (const line of locations) console.error(file + ":" + line);
+    process.exitCode = process.exitCode || (status ?? 1);
+    if (status === 0 && v.output && !existsSync(v.output))
       throw Error("No project saved");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 try {
-  main();
+  await main();
 } catch (e) {
   console.error(
     process.argv.slice(2).find((x) => x.endsWith(".asdb")) ?? "asdblend",

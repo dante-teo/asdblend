@@ -281,7 +281,7 @@ fitCamera(lookup("Camera"),[lookup("Cube")])
 
 ## keys(owner, path, values, interpolation=None)
 
-Insert (frame,value) pairs on native ID RNA property, optionally .x/.y/.z component. Updates named keys only, leaves last value. Return None.
+Insert (frame,value) pairs on native ID RNA property, optionally .x/.y/.z component. Updates named keys only, leaves last value. Existing actions must be single-user with one layer, one strip and an active slot outside tweak mode. Return None.
 
 ```text
 keys(lookup("Cube"),"location.y",[(1,0),(20,1m)],interpolation:"LINEAR")
@@ -289,7 +289,7 @@ keys(lookup("Cube"),"location.y",[(1,0),(20,1m)],interpolation:"LINEAR")
 
 ## clearKeys(owner, path, start=None, end=None)
 
-Remove only matching active action keys in inclusive frame range. Omitted endpoints unbounded. Keep curves and other properties. Return count.
+Remove only matching active action keys in inclusive frame range. Omitted endpoints unbounded. Keep curves and other properties. Existing actions must be single-user with one layer, one strip and an active slot outside tweak mode. Return count.
 
 ```text
 n=clearKeys(lookup("Cube"),"location.y",1,20)

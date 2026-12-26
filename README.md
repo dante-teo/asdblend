@@ -57,7 +57,10 @@ The table uses the installed `asdblend` command. When working from source, subst
 | Find a helper | `asdblend api` or `asdblend api render --json` |
 | Inspect generated Python on stdout | `asdblend compile examples/study.asdb` |
 | Edit a project and retain the generated script | `asdblend run edit.asdb --input base.blend --output candidate.blend --keep debug.py --threads 1` |
+| Follow Blender output during a long run | `asdblend run scene.asdb --stream --threads 1` |
 | Run the Python-only example | `asdblend run examples/native.asdb --no-lib --threads 1` |
+
+**New in 0.2.1** — Add `--stream` to follow a running job. By default, `run` prints Blender output after it exits. The [camera walkthrough](docs/workflows.md#follow-a-running-job) shows how to print progress, key a camera and check the result. If `keys` or `clearKeys` refuses an edit, use the [action and slot details](docs/workflows.md#scoped-animation-edits) in the error to identify the affected animation.
 
 For an existing project, write `edit.asdb` using its actual object and group names. The [Cube example](examples/edit.asdb) assumes no prior shape keys or group named `top`. Both [study](examples/study.asdb) and [native](examples/native.asdb) reset the scene, so use them only for new scenes. Native writes `native.png` and `native.blend` in the working directory.
 

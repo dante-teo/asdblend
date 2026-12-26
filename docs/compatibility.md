@@ -9,16 +9,36 @@ macOS arm64, Node 26.14.0, pnpm 11.28.13, Python 3.15.3 and Blender 5.3.1. Use P
 ## Boundaries
 
 - Use object mode. Creation operators affect selection and active object. Work on single-user mesh data and relative keys. No rig-aware correction, topology transfer, anatomical inference, grooming system or automatic texture arithmetic. Use py for these operations. No visual quality guarantee.
-- A mixed file embeds the full library. Tokenization starts a Python process per py block and sends the remaining source, so large numbers of blocks can be slow. CLI run buffers output up to 128 MiB per stream. Factory startup can omit user add-ons. Direct execution honors your Blender settings.
+- A mixed file embeds the full library. Tokenization starts a Python process per py block and sends the remaining source, so large numbers of blocks can be slow. Factory startup can omit user add-ons. Direct execution honors your Blender settings.
 - Helper names can be shadowed. Configuration schemas are Python signatures. Invalid properties, missing files, API version differences and unknown names may only fail in Blender. Use --keep and inspect tracebacks.
 - CLI project outputs and save require new paths. Render requires a fresh PNG path unless explicitly called with overwrite:True. Trusted Python can modify files or scene state without these checks. Keep backups.
+
+## Output and cancellation
+
+| Command | When logs arrive | Output limit |
+| --- | --- | --- |
+| `run` | After Blender exits | 128 MiB each for stdout and stderr |
+| `run --stream` | As Blender flushes each channel | No fixed total size limit in the CLI |
+
+Both modes preserve Blender’s exit code on normal completion. On a Python failure, look for the mapped `.asdb` locations on stderr after Blender exits. With `--stream`, each mapped source line appears once even if several traceback frames refer to it.
+
+Closing a pipe such as `head` discards the remaining logs on that channel. Blender can still save the project. To stop a streaming job, send a signal to the CLI process and wait for it to exit.
+
+| Signal sent to the CLI | CLI exit code |
+| --- | --- |
+| SIGHUP | 129 |
+| SIGINT | 130 |
+| SIGTERM | 143 |
+
+The CLI forwards the signal to Blender and sends SIGKILL if Blender is still running after five seconds. It waits for Blender to close before removing the temporary script. A script saved with `--keep` remains available. Cancellation cannot undo file writes. Check for partial outputs before retrying with fresh paths.
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
 | `inspect` or `api --search` prints older usage | Check `command -v asdblend` and compare `asdblend --help` with `./dist/cli.js --help` after `pnpm build`. |
-| Key editing raises a single-user action error | Check whether the object and its data share an action. See [scoped animation edits](workflows.md#scoped-animation-edits). |
+| Progress appears only at the end | Check that `asdblend --help` lists `--stream`, pass it to `run`, use `print(..., flush=True)` and check whether the calling program buffers logs. See the [working example](workflows.md#follow-a-running-job). |
+| Key editing reports a shared action | Check whether the object and its data share an action. See [scoped animation edits](workflows.md#scoped-animation-edits). |
 | Doctor cannot find an executable | Set `PYTHON` and `BLENDER` to executable paths. For a single run, pass `--blender PATH`. |
 | Check passes but Blender fails | Check compiles without running imports or accessing the scene. Run with `--keep debug.py` and compare the traceback with the reported source line. Use a fresh debug path even after a failed run. |
 | A sibling module imports only with the CLI | Run adds the source directory to Python's search path. For direct Blender execution, add the trusted module directory in a standalone `py` block. |
@@ -36,4 +56,4 @@ pnpm bench
 ASDBLEND_ARCHIVE_DIR="$(mktemp -d)" sh tests/install.sh
 ```
 
-The Blender 5.3.1 run passed all eleven tests and all twenty paired benchmark probes. Boundary tests check filled curves with nonzero input Z, fractional key removal, interpolation on nearby replacement keys and frame limits before any images are written. Regression tests cover saved project inspection, scoped key edits, bounds and camera projection, material isolation, selected frames, selector precedence, embedded Python diagnostics, invalid key names without mesh changes, and image collisions including symlinks. The packaging check found and installed one Codex skill and ran the packed CLI outside the checkout.
+The Blender 5.3.1 run passed all fifteen tests and all twenty paired benchmark probes. Boundary tests check filled curves with nonzero input Z, fractional key removal, interpolation on nearby replacement keys and frame limits before any images are written. Regression tests cover live stdout and stderr delivery before exit, cancellation and closed pipes, camera action diagnostics and source mapping in both output modes, saved project inspection, scoped key edits, bounds and camera projection, material isolation, selected frames, selector precedence, embedded Python diagnostics, invalid key names without mesh changes, and image collisions including symlinks. The packaging check found and installed one Codex skill and ran the packed CLI outside the checkout.

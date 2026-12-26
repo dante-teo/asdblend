@@ -488,12 +488,22 @@ def _editable(owner):
     ad = owner.animation_data
     if ad and ad.action:
         a = ad.action
-        if (a.users - int(a.use_fake_user) > 1
-                or len(a.layers) != 1
-                or len(a.layers[0].strips) != 1
-                or not ad.action_slot
-                or ad.use_tweak_mode):
-            raise ValueError('Need a single-user, single-strip active action outside tweak mode')
+        users = a.users - int(a.use_fake_user)
+        if users > 1:
+            reason = f'shared action with {users} real users'
+        elif len(a.layers) != 1:
+            reason = f'expected one layer, found {len(a.layers)}'
+        elif len(a.layers[0].strips) != 1:
+            reason = f'expected one strip, found {len(a.layers[0].strips)}'
+        elif not ad.action_slot:
+            reason = 'no active action slot'
+        elif ad.use_tweak_mode:
+            reason = 'NLA tweak mode is active'
+        else:
+            return
+        slot = ad.action_slot.identifier if ad.action_slot else 'none'
+        raise ValueError(f'Cannot edit action "{a.name}": {reason} '
+                         f'(owner={owner.id_type}, slot={slot})')
 
 
 def _matches_channel(fc, prop, index):
@@ -529,7 +539,7 @@ def _inserted_key(points, frame):
 
 
 def keys(owner, path, values, interpolation=None):
-    """Insert (frame,value) pairs on native ID RNA property, optionally .x/.y/.z component. Updates named keys only, leaves last value. Return None. | keys(lookup("Cube"),"location.y",[(1,0),(20,1m)],interpolation:"LINEAR")"""
+    """Insert (frame,value) pairs on native ID RNA property, optionally .x/.y/.z component. Updates named keys only, leaves last value. Existing actions must be single-user with one layer, one strip and an active slot outside tweak mode. Return None. | keys(lookup("Cube"),"location.y",[(1,0),(20,1m)],interpolation:"LINEAR")"""
     _editable(owner)
     prop, index = _property(owner, path)
     if interpolation is not None and interpolation not in _b.types.Keyframe.bl_rna.properties['interpolation'].enum_items.keys():
@@ -564,7 +574,7 @@ def keys(owner, path, values, interpolation=None):
 
 
 def clearKeys(owner, path, start=None, end=None):
-    """Remove only matching active action keys in inclusive frame range. Omitted endpoints unbounded. Keep curves and other properties. Return count. | n=clearKeys(lookup("Cube"),"location.y",1,20)"""
+    """Remove only matching active action keys in inclusive frame range. Omitted endpoints unbounded. Keep curves and other properties. Existing actions must be single-user with one layer, one strip and an active slot outside tweak mode. Return count. | n=clearKeys(lookup("Cube"),"location.y",1,20)"""
     _editable(owner)
     prop, index = _property(owner, path)
     if start is not None:
