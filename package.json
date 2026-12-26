@@ -1,6 +1,6 @@
 {
   "name": "asdblend",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Compact Blender authoring language compiling to standalone Python",
   "license": "MIT",
   "repository": {

@@ -1,4 +1,4 @@
-# asdblend 0.1
+# asdblend 0.2
 
 A compact language for agents authoring Blender scenes. Compile .asdb into readable Python. Use native Blender objects everywhere. When a helper is missing, put any Python implementation or import inside `py { ... }` and call it immediately.
 
