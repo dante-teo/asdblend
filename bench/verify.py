@@ -15,12 +15,42 @@ for case in json.load(open('cases.json')):
         views = [(0,-6,2),(4,-5,2)]
         paths = [os.path.abspath(lang+str(i)+'.png') for i in range(2)]
         env = dict(bpy=bpy,s=s,o=o,views=views,p=views[0],paths=paths)
+        name = case['name']
+        if name=='Discovery':
+            for i in range(1000):
+                s.collection.objects.link(bpy.data.objects.new(str(i),None))
+            o.name='Mirror'
+            old=o.copy()
+            s.collection.objects.link(old)
+            old.hide_viewport=True
+        if name=='Outline':
+            env['outline']=[(-1,0,0),(-.5,-1,0),(1,-.7,0),(.8,.6,0),(0,1,0)]
+        if name=='Shared material':
+            env['other']=o.copy()
+            s.collection.objects.link(env['other'])
+        if name=='Drawer':
+            item=env['item']=bpy.data.objects.new('Item',None)
+            s.collection.objects.link(item)
+            o.location.x=2
+            item.location=(2,0,.3)
+        if name in ('Scoped edit','Camera focus','Review frames'):
+            env['c']=s.camera
+            for f in (1,11,21):
+                o.location=(f/20,int(f==11),0)
+                o.keyframe_insert(data_path="location",frame=f)
+            s.frame_set(1)
+            env['folder']=os.path.abspath(lang)
+        bpy.context.view_layer.update()
         start = time.perf_counter()
         exec(case[lang], env)
         row.append((time.perf_counter()-start)*1000)
         outputs.append(eval(case['probe'],env))
     if outputs[0] != outputs[1]:
         raise ValueError(case['name'],str(outputs[0])[:150],str(outputs[1])[:150])
+    if name=='Discovery':
+        assert len(outputs[0])==1
+    if name=='Review frames':
+        assert len(set(map(tuple,outputs[0])))>1
     if case['name']=='Views':
         assert outputs[0][0]!=outputs[0][1] and len(set(outputs[0][0]))>10
     times.append(row)

@@ -127,6 +127,103 @@ for r in [.5,.8,1]:
    if a.group==g.index:k.data[v.index].co+=v.normal*(r*.002*a.weight)`,
     "[(k.value,tuple(k.data[0].co)) for k in o.data.shape_keys.key_blocks]",
   ],
+  [
+    "Discovery",
+    'matches=find("*mirror*",visible:True)',
+    'matches=[x for x in s.objects if "mirror" in x.name.casefold() and x.visible_get()]',
+    "[(x.name,x.active_material.name) for x in matches]",
+  ],
+  [
+    "Outline",
+    "glass=curve(outline,radius:0,fill:True,extrude:9mm)\nrim=curve(outline,radius:12mm,closed:True)",
+    `def part(radius,depth):
+ d=bpy.data.curves.new("Outline","CURVE")
+ d.dimensions="2D" if depth else "3D"
+ if depth:d.fill_mode="BOTH"
+ d.bevel_depth=radius
+ d.extrude=depth
+ spline=d.splines.new("POLY")
+ spline.use_cyclic_u=True
+ spline.points.add(len(outline)-1)
+ for v,p in zip(spline.points,outline):v.co=(*p,1)
+ a=bpy.data.objects.new("Outline",d)
+ s.collection.objects.link(a)
+ return a
+glass=part(0,.009)
+rim=part(.012,0)`,
+    "[(x.data.extrude,x.data.bevel_depth,x.data.splines[0].use_cyclic_u,[tuple(p.co) for p in x.data.splines[0].points]) for x in (glass,rim)]",
+  ],
+  [
+    "Shared material",
+    'm=uniqueMaterial(o)\nsetInput(findNode(m,"ShaderNodeBsdfPrincipled"),"Roughness",.08)',
+    `m=o.active_material.copy()
+o.material_slots[0].link="OBJECT"
+o.material_slots[0].material=m
+m.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value=.08`,
+    '[(x.material_slots[0].link,x.active_material.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value) for x in (o,other)]',
+  ],
+  [
+    "Drawer",
+    'parent(item,o)\nkeys(o,"location.y",[(1,-1m),(21,0)])',
+    `item.parent=o
+item.matrix_parent_inverse=o.matrix_world.inverted()
+for f,y in [(1,-1),(21,0)]:
+ o.location.y=y
+ o.keyframe_insert(data_path="location",index=1,frame=f)`,
+    "[(s.frame_set(f),tuple(item.matrix_world.translation)) for f in (1,11,21)]",
+  ],
+  [
+    "Scoped edit",
+    'clearKeys(o,"location.y",10,12)',
+    `a=o.animation_data
+curves=a.action.layers[0].strips[0].channelbag(a.action_slot).fcurves
+c=curves.find("location",index=1)
+for i in reversed(range(len(c.keyframe_points))):
+ p=c.keyframe_points[i]
+ if 10<=p.co.x<=12:c.keyframe_points.remove(p,fast=True)
+c.update()`,
+    "[(s.frame_set(f),tuple(o.location)) for f in (1,11,21)]",
+  ],
+  [
+    "Camera focus",
+    'focusOn(c,o)\nfor f in [1,11,21] {\n s.frame_set(f)\n lookAt(c,o)\n c.keyframe_insert("rotation_euler",frame:f)\n}',
+    `c.data.dof.use_dof=True
+c.data.dof.focus_object=o
+for f in [1,11,21]:
+ s.frame_set(f)
+ c.rotation_euler=(o.matrix_world.translation-c.location).to_track_quat("-Z","Y").to_euler()
+ c.keyframe_insert("rotation_euler",frame=f)`,
+    "[(s.frame_set(f),c.data.dof.focus_object.name,tuple(round(x,4) for x in c.rotation_euler)) for f in (1,11,21)]",
+  ],
+  [
+    "Reflection texture",
+    'm=material(base:tex("tile.png",srgb))\nreplaceMaterial(o,m)\no {\n visible_camera:False\n visible_diffuse:False\n visible_shadow:False\n visible_transmission:False\n}',
+    `m=bpy.data.materials.new("Wall")
+t=m.node_tree
+n=t.nodes.new("ShaderNodeTexImage")
+n.image=bpy.data.images.load("tile.png")
+t.links.new(n.outputs[0],t.nodes["Principled BSDF"].inputs[0])
+o.material_slots[0].link="OBJECT"
+o.material_slots[0].material=m
+o.visible_camera=o.visible_diffuse=o.visible_shadow=o.visible_transmission=False`,
+    '(o.visible_glossy,o.visible_camera,o.visible_diffuse,o.visible_shadow,o.visible_transmission,o.active_material.node_tree.nodes["Principled BSDF"].inputs[0].is_linked)',
+  ],
+  [
+    "Review frames",
+    "render(out:folder,frames:[1,6,11,16,21],samples:1,size:(24,16))",
+    `s.render.engine="CYCLES"
+s.cycles.samples=1
+s.render.resolution_x=24
+s.render.resolution_y=16
+s.render.resolution_percentage=100
+current=s.frame_current
+for f in [1,6,11,16,21]:
+ s.frame_set(f)
+ s.render.filepath=f"{folder}/{f:04d}.png"
+ bpy.ops.render.render(write_still=True)
+s.frame_set(current)`,
+    '[list(bpy.data.images.load(f"{folder}/{f:04d}.png").pixels[:]) for f in [1,6,11,16,21]]',
+  ],
 ];
 const data = cases.map(([name, src, py, probe]) => {
   const start = performance.now(),
@@ -176,7 +273,7 @@ try {
     "docs/benchmarks.md",
     `# Local measurements
 
-Blender 5.3.1, one thread, Node ${process.version}, js-tiktoken o200k_base. ${sum(1)} Python vs ${sum(2)} asdblend source tokens (${((1 - sum(2) / sum(1)) * 100).toFixed(1)}% reduction across this mix). Both use the same fixture in bench/verify.py, including bpy, scene s, grouped Cube o, view positions and paths. See bench/run.mjs for paired sources. Each probe matched exactly, including decoded pixels of two 24px one-sample views. Other comparisons sample data properties, not full scene equality.
+Blender 5.3.1, one thread, Node ${process.version}, js-tiktoken o200k_base. ${sum(1)} Python vs ${sum(2)} asdblend source tokens (${((1 - sum(2) / sum(1)) * 100).toFixed(1)}% reduction across this mix). Both use the same fixture in bench/verify.py, including bpy, scene s, grouped Cube o, view positions and paths. See bench/run.mjs for paired sources. Each probe matched exactly, including decoded pixels of two 24px views and five 24×16 frames at one sample. The last eight tasks use synthetic workflows. Discovery searches over 1,000 objects. Fixtures and probes are excluded from both source counts. No agent retries, documentation lookups or end-to-end human timings were measured. Other comparisons sample data properties, not full scene equality.
 
 Task | Py tokens | DSL tokens | Py chars | DSL chars | Generated bytes | Compile ms | Py ms | DSL ms | Inline Python tokens
 ---|---:|---:|---:|---:|---:|---:|---:|---:|---:

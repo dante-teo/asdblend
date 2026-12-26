@@ -17,8 +17,9 @@ const version = JSON.parse(
 ).version;
 const runtime = new URL("../runtime.py", import.meta.url);
 const help = `asdblend ${version}
-doctor [--blender path]
-api [name] [--json]
+doctor [--blender path] [--devices] [--json]
+inspect file.blend [--find glob] [--object name | --camera] [--frame N] [--json]
+api [name] [--search text] [--category name] [--examples] [--json]
 check source.asdb
 compile source.asdb [-o file.py] (default stdout)
 run source.asdb [--input base.blend] [--output new.blend] [--blender path] [--keep file.py] [--threads N]
@@ -27,6 +28,55 @@ function fresh(path: string) {
   if (lstatSync(path, { throwIfNoEntry: false }))
     throw Error("Refusing existing path " + path);
 }
+function printReport(
+  blender: string,
+  file: string | undefined,
+  options: Record<string, string | boolean | undefined>,
+) {
+  const dir = mkdtempSync(join(tmpdir(), "asdblend-report-"));
+  try {
+    const py = join(dir, "report.py"),
+      output = join(dir, "report.json");
+    writeFileSync(
+      py,
+      readFileSync(runtime, "utf8") +
+        "\n" +
+        readFileSync(new URL("../inspection.py", import.meta.url), "utf8"),
+    );
+    const r = spawnSync(
+      blender,
+      [
+        "-b",
+        "--factory-startup",
+        "--disable-autoexec",
+        "-t",
+        "1",
+        ...(file ? [resolve(file)] : []),
+        "--python-exit-code",
+        "1",
+        "-P",
+        py,
+        "--",
+        output,
+        JSON.stringify(options),
+      ],
+      { encoding: "utf8" },
+    );
+    if (r.error) throw r.error;
+    if (r.status || !existsSync(output)) throw Error(r.stdout + r.stderr);
+    const data = JSON.parse(readFileSync(output, "utf8"));
+    return console.log(
+      options.json
+        ? JSON.stringify(data)
+        : Object.entries(data)
+            .map(([k, value]) => k + " " + JSON.stringify(value))
+            .join("\n"),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function main() {
   const str = { type: "string" } as const,
     bool = { type: "boolean" } as const;
@@ -37,6 +87,14 @@ function main() {
     allowPositionals: true,
     options: {
       help: bool,
+      devices: bool,
+      camera: bool,
+      object: str,
+      frame: str,
+      find: str,
+      examples: bool,
+      search: str,
+      category: str,
       version: bool,
       json: bool,
       "no-lib": bool,
@@ -51,6 +109,19 @@ function main() {
   if (v.version) return console.log(version);
   if (v.help || !cmd) return console.log(help);
   const blender = v.blender || process.env.BLENDER || "blender";
+  if (cmd === "inspect" || (cmd === "doctor" && v.devices)) {
+    const inspect = cmd === "inspect";
+    if (
+      extra.length ||
+      (inspect
+        ? !file?.endsWith(".blend") || !existsSync(file) || v.devices
+        : file) ||
+      (v.object && v.camera) ||
+      (v.frame !== undefined && !/^-?\d+$/.test(v.frame))
+    )
+      throw Error(help);
+    return printReport(blender, file, v);
+  }
   if (cmd === "doctor") {
     console.log(
       "asdblend",
@@ -72,18 +143,31 @@ function main() {
     return;
   }
   if (cmd === "api") {
+    const source = readFileSync(runtime, "utf8");
+    const marker = "# Category: ";
+    const search = v.search?.toLowerCase();
     const entries = [
-      ...readFileSync(runtime, "utf8").matchAll(
+      ...source.matchAll(
         /^def ((\w+)\([^\n]*\)):\n    """(.*?) \| (.*?)"""/gms,
       ),
     ]
-      .map(([, signature, name, details, example]) => ({
-        name,
-        signature,
-        details,
-        example,
-      }))
-      .filter((e) => !file || file === e.name);
+      .map((match) => {
+        const [, signature, name, details, example] = match;
+        const header = source.lastIndexOf(marker, match.index);
+        const start = header < 0 ? 0 : header + marker.length;
+        const category = source.slice(start, source.indexOf("\n", start));
+        return { category, name, signature, details, example };
+      })
+      .filter(
+        (e) =>
+          (!file || file === e.name) &&
+          (!v.category || e.category === v.category) &&
+          (!search ||
+            [e.signature, e.details, e.category]
+              .join(" ")
+              .toLowerCase()
+              .includes(search)),
+      );
     if (!entries.length) throw Error("Unknown API " + file);
     return console.log(
       v.json
@@ -91,7 +175,8 @@ function main() {
         : entries
             .map(
               (e) =>
-                e.signature + (file ? "\n" + e.details + "\n" + e.example : ""),
+                e.signature +
+                (file || v.examples ? "\n" + e.details + "\n" + e.example : ""),
             )
             .join("\n"),
     );

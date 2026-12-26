@@ -1,0 +1,15 @@
+// Factory Cube represents a drawer. Write to a fresh project path.
+drawer = lookup("Cube")
+item = cylinder(radius:12cm,depth:30cm)
+move(item,(0,0,1.15m))
+parent(item,drawer)
+keys(drawer,"location.y",[(1,-1m),(21,0m)],interpolation:"LINEAR")
+cam = lookup("Camera")
+lookAt(cam,drawer)
+focusOn(cam,item)
+keys(cam.data,"lens",[(1,45),(21,52)])
+py {
+    import bpy
+    bpy.context.scene.frame_set(11)
+    assert abs(item.matrix_world.translation.y + .5) < 1e-5
+}

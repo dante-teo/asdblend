@@ -2,6 +2,16 @@
 
 Use `asdblend api` for signatures, `asdblend api NAME` for an example, or add `--json` for machine-readable entries. Signatures show Python defaults. In DSL calls use `name:value`, for example `sphere(segments:16)`. BU means Blender units. Relative file paths start in the process working directory.
 
+## Finding a helper
+
+```sh
+asdblend api --category animation --examples
+asdblend api --search socket --json
+asdblend api render
+```
+
+Categories are `values`, `scene`, `geometry`, `spatial`, `animation`, `camera`, `material`, `lighting` and `render`. Search matches text in the signature, description and category without regard to case. JSON returns an array with `name`, `category`, `signature`, `details` and `example` for each match. Examples can depend on a particular scene or input file. See the [worked example](workflows.md) for a complete edit.
+
 ## Editing a weighted region
 
 This example moves one vertex by 2 mm and another by 1 mm in local coordinates. The Python block creates a normal dictionary that the DSL passes directly to `region`.
@@ -20,7 +30,7 @@ The key stores the full offsets. Its final value of 0.5 displays half the effect
 
 Number to radians or Blender units at current scene scale (NONE uses 1 m/BU). Pure.
 
-```
+```text
 x = unit(2,"mm")
 ```
 
@@ -28,7 +38,7 @@ x = unit(2,"mm")
 
 sRGB #RRGGBB to linear RGBA tuple. Pure.
 
-```
+```text
 c = rgb("#ff8040")
 ```
 
@@ -36,7 +46,7 @@ c = rgb("#ff8040")
 
 Replace project from disk. Returns None. Reacquire all IDs.
 
-```
+```text
 load("base.blend")
 ```
 
@@ -44,7 +54,7 @@ load("base.blend")
 
 Write new .blend copy, refuse existing paths. Returns None.
 
-```
+```text
 save("copy.blend")
 ```
 
@@ -52,7 +62,7 @@ save("copy.blend")
 
 Return file Object by exact name, raises KeyError if absent. Pure.
 
-```
+```text
 o = lookup("Cube")
 ```
 
@@ -60,7 +70,7 @@ o = lookup("Cube")
 
 Add active UV sphere at origin in BU, integer segments. Return Object.
 
-```
+```text
 o = sphere(1,segments:16)
 ```
 
@@ -68,7 +78,7 @@ o = sphere(1,segments:16)
 
 Append subdivision modifier to Object with viewport and render levels. Return modifier.
 
-```
+```text
 subdiv(sphere(),2)
 ```
 
@@ -76,7 +86,7 @@ subdiv(sphere(),2)
 
 Create vertex group from local index list, index to weight dict or vertex predicate. Return group.
 
-```
+```text
 region(sphere(),"tip",[0])
 ```
 
@@ -84,7 +94,7 @@ region(sphere(),"tip",[0])
 
 Read group by exact name into (Object, index to positive weight dict). Pure snapshot.
 
-```
+```text
 o=sphere()
 region(o,"tip",[0])
 s=o@tip
@@ -94,19 +104,17 @@ s=o@tip
 
 Move along base normals in local BU by amount times weight. Optional Euclidean smoothstep radius expands nearest mask outside seeds. Use a fresh nonblank key for a relative shape key. Omit key or pass None for direct edit returning None.
 
-Use a single-user mesh in Object Mode with a nonempty selection. A named edit returns a shape key with value 1. Blank or non-string names fail before geometry changes. On meshes with keys, direct edits are rejected and existing keys must be relative. Keep `falloff:0` to affect only selected vertices. A positive radius can reach another surface across a narrow gap.
-
-```
+```text
 o=sphere()
 region(o,"tip",[0])
 displace(o@tip,1mm,key:"Lift")
 ```
 
-## curve(points, radius=.01)
+## curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None)
 
-Link POLY curve Object from XYZ triples with circular bevel radius in local BU. Return Object.
+Link POLY curve Object from XYZ triples with bevel radius in local BU. Fill flattens to XY. Extrude each side in BU. Optional curve profile overrides radius. Return Object.
 
-```
+```text
 c=curve([(0,0,0),(1,0,1)])
 ```
 
@@ -114,17 +122,15 @@ c=curve([(0,0,0),(1,0,1)])
 
 Load separate image with srgb or linear (Non-Color) interpretation. Return Image.
 
-```
+```text
 t=tex("base.png",srgb)
 ```
 
-Texture displacement connects a shader node. Visible displacement depends on renderer, mesh density and material settings. Use `scale:` for height amplitude.
-
-## material(base=(.8,.8,.8,1), rough=.5, sss=0, ior=1.5, normal=None, disp=None, scale=1)
+## material(base=(.8,.8,.8,1), rough=.5, sss=0, ior=1.5, normal=None, disp=None, scale=1, metallic=0, coat=0)
 
 New Principled Material. Linear RGBA base, scalar roughness, subsurface weight, IOR. Images accepted for base/rough, tangent normal and height disp (scale in BU, midpoint .5).
 
-```
+```text
 m=material(base:#884422)
 ```
 
@@ -132,7 +138,7 @@ m=material(base:#884422)
 
 Append Material to data slots. Return None. Existing polygon indices unchanged.
 
-```
+```text
 assign(sphere(),material())
 ```
 
@@ -140,29 +146,304 @@ assign(sphere(),material())
 
 Add active perspective camera Object aimed from at toward target in world BU, lens in mm. Return Object.
 
-```
+```text
 cam=camera((0,-5,2))
 ```
 
-## light(at, power=500)
+## light(at, power=500, type="POINT", color=None, size=None, target=None)
 
-Add point light at world XYZ in BU with power in watts. Return Object.
+Add active native light at world XYZ BU with Blender energy, optional linear color, area size BU and aim target. Return Object.
 
-```
+```text
 light((2,-2,3))
 ```
 
-## render(out, camera=None, samples=8, size=256, engine=cycles, overwrite=False)
+## render(out, camera=None, samples=8, size=256, engine=cycles, overwrite=False, frames=None, denoise=None, fps=None)
 
-Set scene camera Object if supplied, engine, Cycles samples and square pixel size. Write a new PNG. Explicit overwrite=True replaces the destination entry. Return None.
+Set scene camera if supplied, engine, Cycles samples, optional denoise and fps, integer or (width,height) size. None keeps engine, size or samples. Write PNG or numbered PNGs in directory for frames. Explicit overwrite=True replaces the destination entry. Return None.
 
-```
+```text
 camera((0,-5,2))
 render(out:"view.png")
 ```
 
+## find(pattern='*', type=None, collection=None, visible=None)
+
+Return active scene Objects matching case-insensitive glob, optional exact type, collection name (recursive) and view-layer visibility.
+
+```text
+lights=find(type:"LIGHT")
+```
+
+## children(obj, recursive=False)
+
+Return direct or recursive child Objects as a list.
+
+```text
+parts=children(lookup("Cube"),recursive:True)
+```
+
+## bbox(obj, space='world', evaluated=True, recursive=False)
+
+Return axis-aligned min/max Vectors in BU from mesh-convertible vertices, optionally including descendants. Local uses root axes. Linear scan, no instances.
+
+```text
+b=bbox(lookup("Cube"))
+```
+
+## centerOf(obj, **options)
+
+Return bounds midpoint Vector in BU using bbox options.
+
+```text
+p=centerOf(sphere())
+```
+
+## directionTo(a, b)
+
+Return normalized world Vector between object origins or XYZ points.
+
+```text
+d=directionTo((0,0,1),(0,0,0))
+```
+
+## parent(obj, target, keepWorld=True)
+
+Parent one Object or iterable to Object, preserving world transforms by default. Ordinary object parenting only. Return None.
+
+```text
+parent(sphere(),lookup("Cube"))
+```
+
+## move(obj, offset, space='world')
+
+Translate unconstrained Object in world or local axes by XYZ BU, ignoring local scale. Return Object.
+
+```text
+move(sphere(),(0,0,1))
+```
+
+## rotate(obj, angle, axis='Z', pivot=None)
+
+Rotate Object around world axis in radians at own origin or supplied world XYZ/Object origin. Return Object.
+
+```text
+rotate(sphere(),20deg,pivot:(1,0,0))
+```
+
+## raycast(origin, direction, distance=1e30)
+
+Return Blender scene ray_cast tuple (hit, location, normal, face index, Object, matrix) in world BU on evaluated geometry.
+
+```text
+hit=raycast((0,0,4),(0,0,-1))
+```
+
+## lookAt(obj, target)
+
+Aim world -Z with Y up at XYZ/Object origin once. Return Object. Use unconstrained transforms without shear.
+
+```text
+lookAt(lookup("Camera"),(0,0,0))
+```
+
+## focusOn(cam, target)
+
+Enable depth of field on camera data and set focus Object (shared data affected). Return camera.
+
+```text
+focusOn(lookup("Camera"),lookup("Cube"))
+```
+
+## project(cam, position)
+
+Return normalized camera XYZ Vector for world point or Object origin, bottom left (0,0), signed depth BU. No occlusion.
+
+```text
+p=project(lookup("Camera"),(0,0,0))
+```
+
+## screenBounds(cam, obj, recursive=False)
+
+Return unclipped project min/max Vectors over evaluated vertices. Reject points behind camera. No visibility test.
+
+```text
+b=screenBounds(lookup("Camera"),lookup("Cube"))
+```
+
+## fitCamera(cam, objects, margin=.1)
+
+Move unparented unshifted perspective camera along its existing axes to fit evaluated vertices. Margin per edge in normalized frame. Return camera.
+
+```text
+fitCamera(lookup("Camera"),[lookup("Cube")])
+```
+
+## keys(owner, path, values, interpolation=None)
+
+Insert (frame,value) pairs on native ID RNA property, optionally .x/.y/.z component. Updates named keys only, leaves last value. Return None.
+
+```text
+keys(lookup("Cube"),"location.y",[(1,0),(20,1m)],interpolation:"LINEAR")
+```
+
+## clearKeys(owner, path, start=None, end=None)
+
+Remove only matching active action keys in inclusive frame range. Omitted endpoints unbounded. Keep curves and other properties. Return count.
+
+```text
+n=clearKeys(lookup("Cube"),"location.y",1,20)
+```
+
+## uniqueMaterial(obj, slot=0)
+
+Copy material at slot index into an object-linked override, preserving shared mesh and other users. Return new Material.
+
+```text
+m=uniqueMaterial(lookup("Cube"))
+```
+
+## replaceMaterial(obj, mat, slot=0)
+
+Set existing slot to object-linked Material without changing shared mesh data. Return Material.
+
+```text
+m=replaceMaterial(lookup("Cube"),material())
+```
+
+## node(source, type)
+
+Add and return native Node by Blender identifier in material, world or tree.
+
+```text
+n=node(material(),"ShaderNodeTexNoise")
+```
+
+## findNode(source, type)
+
+Return unique Node by Blender identifier. Fail if missing or ambiguous.
+
+```text
+shader=findNode(material(),"ShaderNodeBsdfPrincipled")
+```
+
+## setInput(n, name, value)
+
+Set unlinked input default by identifier or name. Return Node.
+
+```text
+setInput(node(material(),"ShaderNodeTexNoise"),"Scale",18)
+```
+
+## link(src, output, dst, input)
+
+Connect sockets by identifier or name in one tree. Refuse occupied inputs. Return NodeLink.
+
+```text
+m=material()
+link(node(m,"ShaderNodeTexNoise"),"Fac",findNode(m,"ShaderNodeBsdfPrincipled"),"Roughness")
+```
+
+## mesh(vertices, faces=(), edges=(), name='Mesh')
+
+Link and return native mesh Object from local XYZ BU and zero-based index tuples in current collection. Supply valid topology.
+
+```text
+o=mesh([(0,0,0),(1,0,0),(0,1,0)],faces:[(0,1,2)])
+```
+
+## box(width, depth, height)
+
+Link centered XYZ box in BU with unit scale. Return Object.
+
+```text
+o=box(4m,2m,85cm)
+```
+
+## plane(width, depth)
+
+Link centered XY quad in BU without UVs. Return Object.
+
+```text
+o=plane(2m,3m)
+```
+
+## cylinder(radius, depth, vertices=32)
+
+Add active Z cylinder at origin in BU. Return Object.
+
+```text
+o=cylinder(3cm,8cm)
+```
+
+## modifier(obj, type, **properties)
+
+Append native modifier by type with explicit properties. Return modifier.
+
+```text
+m=modifier(box(1,1,1),"BEVEL",width:2cm)
+```
+
+## bevel(obj, width, segments=3)
+
+Append bevel in local BU. Return modifier.
+
+```text
+bevel(box(1,1,1),2cm)
+```
+
+## solidify(obj, thickness)
+
+Append solidify in local BU. Return modifier.
+
+```text
+solidify(plane(1,1),5mm)
+```
+
+## boolean(obj, cutter, operation='DIFFERENCE')
+
+Append Boolean modifier without hiding cutter. Return modifier.
+
+```text
+boolean(box(1,1,1),sphere(.6))
+```
+
+## smooth(obj)
+
+Enable face smoothing on single-user Mesh. Return Object.
+
+```text
+smooth(cylinder(1,2))
+```
+
+## missingAssets()
+
+Return missing external paths from Blender file path map, excluding packed files. No sequence or UDIM expansion.
+
+```text
+paths=missingAssets()
+```
+
+## environment(path, strength=1, rotation=0)
+
+Assign a new HDRI World, leaving previous world data intact. Rotation around Z in radians. Return World.
+
+```text
+world=environment("studio.exr",rotation:35deg)
+```
+
+## device(backend)
+
+Select CPU or available Cycles GPU backend for current session, enabling matching devices only. No preferences saved. Return None.
+
+```text
+device("CPU")
+```
+
 ## Render destinations
 
-Use a fresh `.png` path. The helper refuses existing files and symlinks, including dangling links, before rendering. It renders into a temporary directory and creates the requested file exclusively, so a collision during rendering also fails safely.
+For a single image, use a fresh `.png` path. With `frames`, supply a directory and distinct integer frame numbers. For example, `render(out:"review",frames:[1,21],size:(24,16),samples:1)` writes `review/0001.png` and `review/0021.png`. Blender’s supported frame limits apply even when the scene playback range is shorter.
+
+By default, the helper refuses existing files and symlinks, including dangling links, before rendering. It renders into a temporary directory and creates the requested file exclusively, so a collision during rendering also fails safely.
 
 Only pass `overwrite:True` when replacement is intended. This replaces a symlink itself and leaves its target untouched. This option applies only to `render`. Native Python and external modules control their own writes.

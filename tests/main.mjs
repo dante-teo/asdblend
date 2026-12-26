@@ -252,3 +252,205 @@ py { assert tuple(o.data.vertices[0].co)!=before[0] }`,
   );
   run(cli, "run", "guard.asdb", "--threads", "1");
 });
+
+test("discover, animate and inspect a saved drawer without changing the file", () => {
+  const file = "drawer.blend";
+  run(
+    cli,
+    "run",
+    resolve("examples/drawer.asdb"),
+    "--threads",
+    "1",
+    "--output",
+    file,
+  );
+  const before = readFileSync(dir + "/" + file);
+  const inspect = (...args) =>
+    JSON.parse(run(cli, "inspect", file, "--json", ...args));
+  const result = inspect(
+    "--frame",
+    "21",
+    "--object",
+    "Cylinder",
+    "--find",
+    "*CuB*",
+  );
+  assert.equal(result.matches[0].name, "Cube");
+  assert.equal(result.object.parent, "Cube");
+  assert.ok(Math.abs(result.object.bounds.center[1]) < 1e-5);
+  assert.equal(inspect("--camera", "--frame", "1").object.lens, 45);
+  assert.deepEqual(readFileSync(dir + "/" + file), before);
+  assert.equal(
+    JSON.parse(
+      run(cli, "api", "--search", "key", "--category", "animation", "--json"),
+    ).length,
+    2,
+  );
+  assert.match(run(cli, "doctor", "--devices", "--json"), /CPU/);
+});
+
+test("spatial queries, original geometry, camera and scoped action edits", () => {
+  put(
+    "spatial.asdb",
+    `o=lookup("Cube")
+root=box(1,1,1)
+move(root,(5,0,0))
+parent(o,root)
+py {
+    import bpy
+    from mathutils import Vector
+    s=bpy.context.scene
+    assert o in children(root,True)
+    assert o.matrix_world.translation.length<1e-5
+    for v in o.data.vertices: v.co.x+=2
+    o.data.update()
+    assert centerOf(o).x == 2 and bbox(root,recursive=True).min.x==1
+    assert raycast((2,0,5),(0,0,-1))[4]==o
+}
+move(o,(1,0,0))
+rotate(o,90deg,pivot:(0,0,0))
+py {
+    assert (centerOf(o)-Vector((0,3,0))).length<1e-4
+    assert abs(centerOf(o,space="local").x-2)<1e-4
+}
+panel=plane(2,3)
+solidify(panel,5mm)
+py {
+    assert bbox(panel).min.z < -.0049 and bbox(panel,evaluated=False).min.z==0
+}
+c=camera((0,-8,2))
+lookAt(c,centerOf(o))
+fitCamera(c,[o],margin:.15)
+py {
+    b=screenBounds(c,o)
+    assert b.min.x>=.149 and b.max.y<=.851
+    assert abs(project(c,centerOf(o)).x-.5)<.0001
+    assert b.max.x>.75 or b.max.y>.75
+    panel["opening"]=0.
+    keys(panel,'["opening"]',[(1,0.),(21,1.)],interpolation="LINEAR")
+    keys(panel,"rotation_quaternion.w",[(1,1.),(21,.5)],interpolation="LINEAR")
+}
+keys(root,"location.x",[(1,2),(21,4)],interpolation:"LINEAR")
+keys(root,"location.y",[(1,1),(11,6),(21,3)],interpolation:"LINEAR")
+removed=clearKeys(root,"location.y",10,12)
+py {
+    s.frame_set(11)
+    assert abs(panel["opening"]-.5)<.0001 and abs(panel.rotation_quaternion.w-.75)<.0001
+    assert removed==1 and tuple(root.location)==(3,2,0)
+    assert find("*box*",type="MESH")==[root]
+    root.hide_viewport=True
+    bpy.context.view_layer.update()
+    assert root not in find(visible=True)
+    other=root.copy()
+    s.collection.objects.link(other)
+    try: clearKeys(root,"location.x")
+    except ValueError: pass
+    else: raise AssertionError("shared action")
+}`,
+  );
+  run(cli, "run", "spatial.asdb", "--threads", "1");
+});
+
+test("shared mesh, material links, geometry, environment and selected frames", () => {
+  put(
+    "materials.asdb",
+    `o=lookup("Cube")
+py {
+    import bpy,os
+    s=bpy.context.scene
+    other=o.copy()
+    s.collection.objects.link(other)
+    old=other.active_material
+}
+m=uniqueMaterial(o)
+shader=findNode(m,"ShaderNodeBsdfPrincipled")
+setInput(shader,"Metallic",.8)
+noise=node(m,"ShaderNodeTexNoise")
+link(noise,"Fac",shader,"Roughness")
+py {
+    assert o.data==other.data and other.active_material==old and o.active_material==m!=old
+    assert shader.inputs["Roughness"].is_linked
+    for fn in (lambda: setInput(shader,"Roughness",.2),lambda: link(noise,"Fac",shader,"Roughness")):
+        try: fn()
+        except ValueError: pass
+        else: raise AssertionError("occupied socket")
+    assert not findNode(old,"ShaderNodeBsdfPrincipled").inputs["Roughness"].is_linked
+}
+replaceMaterial(o,material(metallic:.9,coat:.1))
+path=curve([(0,0,0),(1,0,0),(1,1,0),(0,1,0)],radius:0,fill:True,extrude:1cm)
+b=box(1,2,3)
+bevel(b,2mm)
+cut=smooth(cylinder(.1,4))
+boolean(b,cut)
+light((1,-2,3),type:"AREA",size:2,target:b,color:#ffffff)
+device("CPU")
+py {
+    assert len(b.modifiers)==2 and cut.data.polygons[0].use_smooth
+    assert abs(bbox(path).max.z-.01)<.0001
+    assert other.active_material==old and o.active_material!=m
+    s.frame_set(9)
+}
+render(out:"review",frames:[1,5],samples:1,size:(24,16),denoise:False,fps:60)
+world=environment("review/0001.png",rotation:20deg)
+py {
+    assert world==s.world and s.frame_current==9 and s.render.fps==60
+    assert not missingAssets()
+    for f in (1,5):
+        assert tuple(bpy.data.images.load(f"review/{f:04d}.png").size)==(24,16)
+    try: render("review",frames=[2,5])
+    except FileExistsError: pass
+    else: raise AssertionError("collision")
+    assert not os.path.exists("review/0002.png")
+}`,
+  );
+  run(cli, "run", "materials.asdb", "--threads", "1");
+});
+
+test("filled curves, fractional animation edits and frame preflight", () => {
+  put(
+    "boundaries.asdb",
+    `o=lookup("Cube")
+points=[(0,0,1),(1,0,2),(1,1,3),(0,1,4)]
+flat=curve(points,radius:0,fill:True,extrude:1cm)
+spatial=curve(points,radius:0,closed:True)
+py {
+    import bpy, os
+    errors=[]
+    b=bbox(flat)
+    if abs(b.min.z+.01)>1e-6 or abs(b.max.z-.01)>1e-6:
+        errors.append("filled Z")
+    assert [p.co.z for p in spatial.data.splines[0].points]==[1,2,3,4]
+}
+keys(o,"location.x",[(1.1,1),(2,2),(2.02,3)],interpolation:"CONSTANT")
+keys(o,"location.x",[(2.00001,4)],interpolation:"LINEAR")
+py {
+    ad=o.animation_data
+    fc=ad.action.layers[0].strips[0].channelbag(ad.action_slot).fcurves[0]
+    assert len(fc.keyframe_points)==3
+    a,b,c=fc.keyframe_points
+    assert b.co.y==4 and a.interpolation==c.interpolation=="CONSTANT"
+    if b.interpolation!="LINEAR": errors.append("overwritten interpolation")
+    if clearKeys(o,"location.x",1.1,1.1)!=1: errors.append("fractional removal")
+    keys(o,"location.y",[(2,0),(2.015,1)],"CONSTANT")
+    keys(o,"location.y",[(2.009,9)],"LINEAR")
+    y=ad.action.layers[0].strips[0].channelbag(ad.action_slot).fcurves.find("location",index=1)
+    assert [(p.co.y,p.interpolation) for p in y.keyframe_points]==[(9,"LINEAR"),(1,"CONSTANT")]
+    keys(o,"location.z",[(1,0),(2,1),(2.015,2),(3,3)],"CONSTANT")
+    keys(o,"location.z",[(2.009,9)],"LINEAR")
+    z=ad.action.layers[0].strips[0].channelbag(ad.action_slot).fcurves.find("location",index=2)
+    assert [(p.co.y,p.interpolation) for p in z.keyframe_points if p.interpolation!="CONSTANT"]==[(9,"LINEAR")]
+    s=bpy.context.scene
+    frame=s.frame_current
+    limits=s.bl_rna.functions["frame_set"].parameters["frame"]
+    for invalid in [limits.hard_max+1,limits.hard_min-1]:
+        folder="invalid"+str(invalid)
+        try: render(folder,frames=[1,invalid],samples=1,size=16,denoise=False)
+        except ValueError as e: assert str(invalid) in str(e)
+        else: errors.append("accepted invalid frame")
+        if os.path.exists(folder): errors.append("frame preflight "+str(invalid))
+        assert s.frame_current==frame
+    assert not errors, errors
+}`,
+  );
+  run(cli, "run", "boundaries.asdb", "--threads", "1");
+});

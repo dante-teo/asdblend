@@ -35,19 +35,25 @@ Clone the repository with `git clone https://github.com/dante-teo/asdblend.git` 
 ```sh
 pnpm install
 pnpm build
-export PATH="$PWD/dist:$PATH"
-asdblend doctor
-asdblend api displace
-asdblend check examples/edit.asdb
-asdblend run examples/edit.asdb --threads 1 --output edited.blend
+./dist/cli.js doctor
+./dist/cli.js api displace
+./dist/cli.js check examples/edit.asdb
+./dist/cli.js run examples/edit.asdb --threads 1 --output edited.blend
 ```
 
 Open `edited.blend`, select **Cube** and switch the **Lift** shape key between 0 and 1. The top vertices should move along their normals. This example starts from Blender’s default Cube and needs no render. Use a new output name on each run.
 
 ## Choose a workflow
 
+Follow the [drawer walkthrough](docs/workflows.md) to inspect a saved scene, edit a camera key and verify both files. It starts with [examples/drawer.asdb](examples/drawer.asdb).
+
+The table uses the installed `asdblend` command. When working from source, substitute `./dist/cli.js` for `asdblend`. The build creates `cli.js`, so adding `dist` to your PATH can still leave an older installation in use. Check available commands with `--help`.
+
 | Goal | Command |
 | --- | --- |
+| Explore a project | `asdblend inspect base.blend --find "*mirror*" --json` |
+| Check camera state | `asdblend inspect base.blend --camera --frame 150` |
+| Browse animation | `asdblend api --category animation --examples` |
 | Find a helper | `asdblend api` or `asdblend api render --json` |
 | Inspect generated Python on stdout | `asdblend compile examples/study.asdb` |
 | Edit a project and retain the generated script | `asdblend run edit.asdb --input base.blend --output candidate.blend --keep debug.py --threads 1` |
@@ -72,11 +78,11 @@ Install the optional [Agent Skill](skills/asdblend/SKILL.md) separately from Git
 pnpm dlx skills add dante-teo/asdblend --skill asdblend -a codex
 ```
 
-Alternatively use `npx skills add dante-teo/asdblend --skill asdblend -a codex`. The skill provides instructions for agents. It does not install Blender or the compiler. Run `sh tests/install.sh` from the checkout to verify the standalone archive and local skill installation in a temporary project.
+Alternatively use `npx skills add dante-teo/asdblend --skill asdblend -a codex`. The skill provides instructions for agents. It does not install Blender or the compiler. See [verification instructions](docs/compatibility.md#reproduce-the-verification) for testing the archive and local skill in isolation.
 
 ## Measured authoring cost
 
-Across [12 paired examples](docs/benchmarks.md), the sources used 201 tokens in asdblend and 591 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. The report separates one-time documentation and library costs from source tokens.
+Across [20 paired examples](docs/benchmarks.md), the sources used 411 tokens in asdblend and 1,177 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. The report separates one-time documentation and library costs from source tokens.
 
 [Language](docs/language.md) · [API](docs/api.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Tests and limits](docs/compatibility.md) · [Homebrew releases](docs/releases.md)
 
