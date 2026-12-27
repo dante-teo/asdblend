@@ -26,6 +26,7 @@ const worker = fileURLToPath(new URL("../worker.py", import.meta.url));
 type Reply = {
   stopped?: boolean;
   superseded?: boolean;
+  imports?: Record<string, string | null>;
   data?: Record<string, unknown>;
   error?: string;
   stdout?: string;
@@ -131,10 +132,23 @@ export function printReport(
     const r = spawnSync(
       blender,
       workerArgs(file, 1, "report", request, output),
-      { encoding: "utf8", maxBuffer: 128 * 1024 ** 2 },
+      {
+        encoding: "utf8",
+        maxBuffer: 128 * 1024 ** 2,
+        // A long frame sequence must not accumulate Blender's render log
+        // in memory. The final structured result still travels via output.
+        stdio:
+          command === "render"
+            ? ["ignore", "ignore", options.json ? "pipe" : "inherit"]
+            : "pipe",
+      },
     );
     if (r.error) throw r.error;
-    if (r.status !== 0 || !existsSync(output)) throw Error(r.stdout + r.stderr);
+    if (r.status !== 0 || !existsSync(output))
+      throw Error(
+        (r.stdout ?? "") + (r.stderr ?? "") ||
+          "Blender exited without a report",
+      );
     display(JSON.parse(readFileSync(output, "utf8")), !!options.json);
   } finally {
     rmSync(dir, { recursive: true, force: true });

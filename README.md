@@ -1,4 +1,4 @@
-# asdblend 0.4.0
+# asdblend
 
 Build, inspect and revise Blender scenes from an agent or the terminal. Keep Blender open across edits, or compile .asdb into standalone Python. Use native Blender objects throughout. When a helper is missing, put any Python implementation or import inside `py { ... }` and call it immediately.
 
@@ -9,13 +9,32 @@ deform(patch,(0,-2cm,0),key:"Cheek")
 assign(head,procedural(#c87c64,#edaa89,scale:90,bump:.2mm))
 ```
 
+## Check an animation in two formats
+
+![The compass at three times, in portrait and landscape](docs/workshop.png)
+
+The [compass project](examples/workshop.asdb) imports a [Python module](examples/dial.py) that builds the case, needle and hair-curve tassel. Its build checks the pointer against the dial, measures the bezel margin and tests both camera paths at half-frames. Use this checkout for these additions. They are newer than the tagged 0.4.0 release.
+
+```sh
+pnpm install
+pnpm build
+./dist/cli.js run examples/workshop.asdb --threads 1 --output compass.blend
+./dist/cli.js preview compass.blend --scenes Tall,Wide --frames 1,7,13 --size 144 --scene-settings -o compass.png
+./dist/cli.js render compass.blend --scene Wide --frames 1,7 --size 96 --output proofs
+./dist/cli.js render compass.blend --scene Wide --frames 1,7,13 --size 96 --output proofs --resume
+```
+
+Open `compass.png` to compare the two camera paths. The first render writes frames 1 and 7. The second verifies those files and adds frame 13. Keep the hidden files in `proofs` with the PNGs.
+
+See the [production guide](docs/production.md) for watching Python dependencies and selecting animation slots. To check a rebuild, [compare it with saved reference frames](docs/production.md#compare-a-rebuild-with-a-saved-project). For an interrupted render, [recover the batch](docs/production.md#recover-a-batch).
+
 ## Build an animated character
 
 ![Finch, a station courier rendered from four cameras](docs/courier.png)
 
 [Finch](examples/courier.asdb) uses an editable skeleton, a jacket fitted to the same surface as the tunic, swept hair locks, a repeating walk and instanced architecture. [Follow the modeling recipes](docs/procedural.md) or inspect the [revision benchmark](docs/character-benchmark.md).
 
-Use this checkout for 0.4.0 until the release and Homebrew update are published. With the prerequisites below, run these commands from the project root with unused output names.
+With the prerequisites below, run these commands from the project root with unused output names.
 
 ```sh
 pnpm install
@@ -127,7 +146,7 @@ The skill provides instructions for agents. It does not install Blender or the c
 
 The [five-edit portrait replay](docs/workflow-benchmark.md) checks the same revisions with Blender Python, 0.2.1 and the live CLI. The [character comparison](docs/character-benchmark.md) measures five revisions against 0.3.0 on a common saved scene. These are scripted checks. See the [agent trial protocol](docs/agent-benchmark.md) to measure actual model usage and retries.
 
-Across [24 paired examples](docs/benchmarks.md), the sources used 565 tokens in asdblend and 1,587 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. Mixed standalone scripts embed the full runtime, about 108 KB in this version. The benchmark separates that cost from the source tokens. Pure Python blocks skip the library and live sessions preload it once.
+Across [27 paired examples](docs/benchmarks.md), the sources used 722 tokens in asdblend and 1,985 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. Mixed standalone scripts embed the full runtime, about 140 KB in this checkout. The benchmark separates that cost from the source tokens. Pure Python blocks skip the library and live sessions preload it once.
 
 [Language](docs/language.md) · [API](docs/api.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Tests and limits](docs/compatibility.md) · [Homebrew releases](docs/releases.md)
 

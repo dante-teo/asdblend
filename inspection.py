@@ -7,6 +7,16 @@ def _animation(owner):
             for c in _channels(owner)] if owner else []
 
 
+def _action_info(owner):
+    ad = getattr(owner,'animation_data',None)
+    if not ad or not ad.action:
+        return None
+    a,slot = ad.action,ad.action_slot
+    return dict(name=a.name,users=a.users-int(a.use_fake_user),
+                slot=slot.identifier if slot else None,
+                slotUsers=[dict(type=u.id_type,name=u.name) for u in slot.users()] if slot else [])
+
+
 def _clips(owner):
     ad = owner.animation_data
     if not ad:
@@ -139,6 +149,7 @@ def _details(o,fields=None):
     if o.type=='CAMERA':
         values['lens'] = lambda:evaluated.data.lens
     if fields is not None:
+        values.update(action=lambda:_action_info(o),dataAction=lambda:_action_info(o.data))
         values.update(parameters=lambda:_parameters(o),dependencies=lambda:list(_relations(o)),custom=lambda:_custom(o))
         values.update(bones=lambda:_bones(evaluated),clips=lambda:_clips(o),
                       instanceCount=lambda:_instance_count(o,evaluated))
@@ -212,7 +223,7 @@ def _report(options,changed):
     cam = scene.objects[options['view']] if 'view' in options else scene.camera
     fields = options['fields'].split(',') if 'fields' in options else None
     compact = fields or any(k in options for k in ('at','region','landmarks','changed','shared','dependents','components'))
-    report = {} if compact else dict(scene=scene.name, frame=scene.frame_current, objects=len(scene.objects),
+    report = {} if compact else dict(scene=scene.name, frame=_current_frame(scene), objects=len(scene.objects),
                   types=Counter(o.type for o in scene.objects),collections=len(scene.collection.children_recursive),
                   camera=cam.name if cam else None,
                   render=dict(engine=r.engine,width=r.resolution_x,height=r.resolution_y,

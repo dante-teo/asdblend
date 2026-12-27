@@ -21,6 +21,8 @@ Omit `--frame` for fast current-frame queries. Explicit frame queries run on a t
 
 For procedural projects put constants, imports and functions first, then top-level `component head { ... }` and `component hair(head) { ... }`. Each builds new local data, names are scene-wide. Reacquire dependencies with lookup. Rerun the file to rebuild changed blocks and their declared dependents. `exec file.asdb --component hair` forces that block and refreshes its affected dependencies and consumers. Unrelated edits stay pending. Use `inspect --components` to review ownership. Never delete or reset the scene in the shared setup. Declare external inputs explicitly and force a rebuild after external file changes.
 
-## Watch a trusted file in 0.4.0
+## Watch a trusted file
+
+Watch is available from 0.4.0. In the [development workflow](production.md), local Python dependencies also trigger revisions. An imported source change refreshes the selected graph. Use `--no-imports` for the earlier entry-only behavior. `exec --reload` performs a one-off atomic refresh.
 
 `asdblend watch scene.asdb --start --session edit --explain --preview view.png --views Front,Side --size 96x96` runs automatically after stable saves. Use actual camera names. Preview revisions get new numbered filenames. Compile errors preserve the last report. Execution or preview failures restore the pre-edit scene and clear the report. File side effects persist. Component scripts rebuild stale parts. Removing a component restarts from the opening snapshot, as does each plain script revision. After a successful revision, use `asdblend inspect --session edit --changed --json` for all changed names, including objects removed by a reset. Inspect and save copies with `--session edit`. Manual exec, rollback or another watcher invalidates the old watcher. Stop watching with Ctrl-C. Save before `session stop --session edit`. Add `--explain` to ordinary exec for reasons, timings and created data counts.

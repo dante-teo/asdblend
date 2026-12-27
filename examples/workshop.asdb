@@ -1,0 +1,43 @@
+// One animated compass in two linked scenes. Run from factory startup.
+py {
+    import bpy, dial
+    s = bpy.context.scene
+    s.name = 'Tall'
+    s.frame_start, s.frame_end = 1, 13
+    s.render.engine = 'CYCLES'
+    s.cycles.samples = 3
+    s.cycles.device = 'CPU'
+    s.cycles.use_denoising = True
+    s.render.resolution_x, s.render.resolution_y = 64, 96
+    s.render.resolution_percentage = 100
+}
+lookup("Cube").hide_render=True
+lookup("Light").hide_render=True
+floor=plane(20,20)
+floor.location.z=-1mm
+assign(floor,material(#192d45))
+hand=dial.build()
+keys(hand,"rotation_euler.z",[(1,60deg),(13,-60deg)],interpolation:"LINEAR")
+light((-2,-2,4),340,type:"AREA",size:3,target:(0,0,0))
+light((2,3,3),210,type:"AREA",size:2,target:(0,0,0),color:#fedca0)
+oblique=camera((1,-2.5,5.3),(0,.12,0),lens:54)
+oblique.name="Oblique"
+top=camera((0,-.01,6),(0,0,0),lens:54)
+top.name="Top"
+keys(top,"location.z",[(1,6),(13,5.8)],interpolation:"LINEAR")
+keys(top.data,"lens",[(1,54),(13,55)],interpolation:"LINEAR")
+keys(top,"location.x",[(1,0),(13,.05)],slot:top.animation_data.action_slot)
+wide=s.copy()
+wide.name="Wide"
+wide.camera=oblique
+wide.render.resolution_x=96
+wide.render.resolution_y=64
+wide.use_fake_user=True
+py { times = [i/2 for i in range(2,27)] }
+gap=checkContact("Pointer",dial.marker,times,tolerance:.01mm,scenes:[s,wide])
+margin=checkFraming("Bezel",times,margin:2,scenes:[s,wide])
+travel=checkCamera(times,scenes:[s,wide],maxMove:.03,maxTurn:1deg,maxLens:.1)
+py {
+    print("Maximum tracking error", gap["maximum"])
+    print("Minimum margin", margin["minimum"])
+}

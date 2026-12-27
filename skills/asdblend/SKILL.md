@@ -7,6 +7,8 @@ Install with `brew install dante-teo/tap/asdblend`. Install Blender separately. 
 
 For repeated edits use [live sessions](references/live.md) with checkpoints, local previews, comparisons and component builds. For a short query request `--fields origin,bounds,keys` with `--object`.
 
+For multi-file builds, native hair, shared actions, animation checks, multi-scene review and resumable PNG output, follow [animation projects](references/production.md). Check `asdblend --help` for `--scene-settings`. These features require a newer checkout than the 0.4.0 tag.
+
 For 0.4.0 use [procedural recipes](references/procedural.md) for profiles, surfaces, garment fitting, sweeps, instancing, rigs, animation clips and toon shading. Search by intent with `asdblend api --search "clothing following body"`. Use `watch` on trusted files for automatic previews and `exec --explain` for component rebuild reasons.
 
 Start with `asdblend inspect base.blend`, narrow with `--find "*name*"` or `--object NAME --frame N --json`. Check `asdblend api --search TERM` then `asdblend api NAME`. Never invent helpers. For missing operations implement or import directly in py { ... } and keep calling them in DSL. Only run trusted code.

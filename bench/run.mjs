@@ -276,6 +276,52 @@ t.links.new(xyz.outputs["Z"],g.inputs[0])
 t.links.new(g.outputs[0],t.nodes["Principled BSDF"].inputs[0])`,
     "([tuple(g.color_ramp.evaluate(x)) for x in (0,.25,.5,1)],sorted((l.from_socket.identifier,l.to_socket.identifier) for l in m.node_tree.links))",
   ],
+  [
+    "Reversed seam",
+    `fn wall(u,v) { return (u,u*u,v) }
+a=smooth(grid(4,2,wall,wrap:True,reverse:True,collection:s.collection))`,
+    `d=bpy.data.meshes.new('Grid')
+d.from_pydata([(u,u*u,v) for v in (0,1) for u in (0,.25,.5,.75)],[],[(4+i,4+(i+1)%4,(i+1)%4,i) for i in range(4)])
+d.polygons.foreach_set('use_smooth',[True]*4)
+a=bpy.data.objects.new('Grid',d)
+s.collection.objects.link(a)`,
+    "([tuple(v.co) for v in a.data.vertices],[(tuple(p.vertices),p.use_smooth) for p in a.data.polygons],a.users_collection==(s.collection,))",
+  ],
+  [
+    "Native hair",
+    `py { attrs={"Tint":[.2,.8]} }
+h=hairCurves([[(0,0,0),(0,0,1)],[(1,0,0),(1,0,2)]],radius:[.01,0,.02,0],curveAttributes:attrs)`,
+    `d=bpy.data.hair_curves.new('Hair')
+d.add_curves([2,2])
+d.set_types(type='CATMULL_ROM')
+d.attributes['position'].data.foreach_set('vector',[0.,0.,0.,0.,0.,1.,1.,0.,0.,1.,0.,2.])
+d.attributes.new('radius','FLOAT','POINT').data.foreach_set('value',[.01,0.,.02,0.])
+d.attributes.new('Tint','FLOAT','CURVE').data.foreach_set('value',[.2,.8])
+h=bpy.data.objects.new('Hair',d)
+bpy.context.collection.objects.link(h)`,
+    "(h.type,[len(c.points) for c in h.data.curves],[(tuple(p.position),p.radius) for p in h.data.points],[v.value for v in h.data.attributes['Tint'].data])",
+  ],
+  [
+    "Half-frame contact",
+    `keys(o,"location.x",[(1,0),(2,1)],interpolation:"LINEAR")
+fn tip(s,t) { return (t-1,0,0) }
+gap=checkContact(o,tip,[1,1.5,2])["maximum"]["value"]`,
+    `for f,x in [(1,0),(2,1)]:
+ o.location.x=x
+ o.keyframe_insert(data_path='location',index=0,frame=f)
+ad=o.animation_data
+for k in ad.action.layers[0].strips[0].channelbag(ad.action_slot).fcurves[0].keyframe_points:k.interpolation='LINEAR'
+from mathutils import Vector
+old=s.frame_current,s.frame_subframe
+gap=0
+try:
+ for t in (1,1.5,2):
+  s.frame_set(int(t),subframe=t-int(t))
+  gap=max(gap,(o.matrix_world.translation-Vector((t-1,0,0))).length)
+finally:s.frame_set(old[0],subframe=old[1])
+assert gap<=.001`,
+    "(gap,s.frame_current_final,o.location.x)",
+  ],
 ];
 const data = cases.map(([name, src, py, probe]) => {
   const start = performance.now(),

@@ -1,3 +1,10 @@
+# A host may run standalone Python with input bindings in exec(code, env).
+# New public helper names must not silently replace those inputs. Ordinary
+# assignments in the script still follow Python's normal shadowing rules.
+_host_inputs = {k:v for k,v in globals().items() if isinstance(k,str) and not k.startswith('_')}
+
+
+from contextlib import contextmanager as _contextmanager
 import bpy as _b
 import math as _math
 import os as _os
@@ -47,9 +54,10 @@ def lookup(name):
 
 
 # Category: geometry
-def sphere(radius=1, segments=32):
+def sphere(radius=1, segments=32, collection=None):
     """Add active UV sphere at origin in BU, integer segments. Return Object. | o = sphere(1,segments:16)"""
-    _b.ops.mesh.primitive_uv_sphere_add(radius=radius, segments=segments, location=(0,0,0))
+    with _creation_layer(collection):
+        _b.ops.mesh.primitive_uv_sphere_add(radius=radius, segments=segments, location=(0,0,0))
     return _b.context.object
 
 
@@ -137,8 +145,9 @@ def _apply_deltas(obj, changes, key):
     return result
 
 
-def curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None):
+def curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None, collection=None):
     """Link POLY curve Object from XYZ triples with bevel radius in local BU. Fill flattens to XY. Extrude each side in BU. Optional curve profile overrides radius. Return Object. | c=curve([(0,0,0),(1,0,1)])"""
+    target = _collection(collection)
     data = _b.data.curves.new('Path','CURVE')
     data.dimensions = '2D' if fill else '3D'
     if fill:
@@ -155,7 +164,7 @@ def curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None)
         x, y, z = co
         p.co = (x, y, 0 if fill else z, 1)
     obj = _b.data.objects.new('Path',data)
-    _b.context.collection.objects.link(obj)
+    target.objects.link(obj)
     return obj
 
 
@@ -201,9 +210,10 @@ def assign(obj, mat):
 
 
 # Category: camera
-def camera(at, target=(0,0,0), lens=50):
+def camera(at, target=(0,0,0), lens=50, collection=None):
     """Add active perspective camera Object aimed from at toward target in world BU, lens in mm. Return Object. | cam=camera((0,-5,2))"""
-    _b.ops.object.camera_add(location=at)
+    with _creation_layer(collection):
+        _b.ops.object.camera_add(location=at)
     cam = _b.context.object
     cam.rotation_euler = (_Vector(target)-cam.location).to_track_quat('-Z','Y').to_euler()
     cam.data.lens = lens
@@ -212,9 +222,10 @@ def camera(at, target=(0,0,0), lens=50):
 
 
 # Category: lighting
-def light(at, power=500, type="POINT", color=None, size=None, target=None):
+def light(at, power=500, type="POINT", color=None, size=None, target=None, collection=None):
     """Add active native light at world XYZ BU with Blender energy, optional linear color, area size BU and aim target. Return Object. | light((2,-2,3))"""
-    _b.ops.object.light_add(type=type, location=at)
+    with _creation_layer(collection):
+        _b.ops.object.light_add(type=type, location=at)
     obj = _b.context.object
     obj.data.energy = power
     if color is not None:
@@ -227,6 +238,87 @@ def light(at, power=500, type="POINT", color=None, size=None, target=None):
 
 
 # Category: render
+@_contextmanager
+def _settings(owner, **values):
+    previous = {k:getattr(owner,k) for k in values}
+    try:
+        for k,v in values.items():
+            setattr(owner,k,v)
+        yield
+    finally:
+        for k,v in previous.items():
+            setattr(owner,k,v)
+
+
+@_contextmanager
+def _camera_view(scene,cam):
+    from contextlib import ExitStack
+    # Blender reselects bound cameras at render time, overriding scene.camera.
+    with ExitStack() as stack:
+        for marker in scene.timeline_markers:
+            if marker.camera:
+                stack.enter_context(_settings(marker,camera=None))
+        stack.enter_context(_settings(scene,camera=cam))
+        yield
+
+
+def _check_compositor(scene):
+    # Extra File Output nodes can write to unrelated, pre-existing paths.
+    if not scene.render.use_compositing:
+        return
+    seen = set()
+    def check(tree):
+        if not tree or tree in seen:
+            return
+        seen.add(tree)
+        for n in tree.nodes:
+            if n.type=='OUTPUT_FILE' and not n.mute:
+                raise ValueError(f'Disable compositor File Output node {n.name} before rendering')
+            if n.type=='GROUP':
+                check(n.node_tree)
+    if not hasattr(scene,'compositor_effects'):
+        check(getattr(scene,'compositing_node_group',None))
+    for effect in getattr(scene,'compositor_effects',()):
+        if effect.enable_for_render:
+            check(effect.node_group)
+
+
+def _render_still(scene,cam,size,crop,path,samples=None,native=True,depth=8):
+    from contextlib import ExitStack
+    w,h = size
+    x,y,width,height = crop
+    # Blender truncates normalized borders to integral pixels. Stay inside
+    # the intended pixel even for non-power-of-two dimensions.
+    def border(value,axis):
+        return min(1.,(value+.125)/axis) if value else 0.
+    render = scene.render
+    if native:
+        _check_compositor(scene)
+    with _camera_view(scene,cam), ExitStack() as stack:
+        if not native:
+            stack.enter_context(_settings(render,engine='CYCLES',use_compositing=False))
+            stack.enter_context(_settings(scene.cycles,use_denoising=False,device='CPU'))
+        if samples is not None:
+            if render.engine!='CYCLES':
+                raise ValueError('Sample override requires Cycles')
+            stack.enter_context(_settings(scene.cycles,samples=samples,
+                adaptive_min_samples=min(samples,scene.cycles.adaptive_min_samples)))
+            if scene.cycles.samples!=samples:
+                raise ValueError('Sample count outside Blender range')
+        stack.enter_context(_settings(render,resolution_percentage=100,resolution_x=w,resolution_y=h,
+            filepath=str(path),use_file_extension=True,use_border=(crop!=(0,0,w,h)),
+            use_crop_to_border=True,border_min_x=border(x,w),border_max_x=border(x+width,w),
+            border_min_y=border(h-y-height,h),border_max_y=border(h-y,h),
+            use_sequencer=False,use_multiview=False,use_stamp=False))
+        if (render.resolution_x,render.resolution_y)!=(w,h):
+            raise ValueError('Size outside Blender resolution range')
+        img = render.image_settings
+        stack.enter_context(_settings(img,media_type='IMAGE',file_format='PNG',color_mode=img.color_mode if native else 'RGBA',
+                                       color_depth=str(depth)))
+        if 'FINISHED' not in _b.ops.render.render(write_still=True,scene=scene.name):
+            raise RuntimeError('Render cancelled')
+
+
 def render(out, camera=None, samples=8, size=256, engine=cycles, overwrite=False, frames=None, denoise=None, fps=None):
     """Set scene camera if supplied, engine, Cycles samples, optional denoise and fps, integer or (width,height) size. None keeps engine, size or samples. Write PNG or numbered PNGs in directory for frames. Explicit overwrite=True replaces the destination entry. Return None. | camera((0,-5,2))
 render(out:"view.png")"""
@@ -291,6 +383,240 @@ render(out:"view.png")"""
             s.render.filepath = path
 
 
+def _sha256(path):
+    import hashlib
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream,'sha256').hexdigest()
+
+
+def _render_inputs():
+    from pathlib import Path
+    # Hash each referenced file once, including linked libraries. Other
+    # dependencies (drivers, sequences, simulation caches) need a revision.
+    paths = set(_b.utils.blend_paths(absolute=True,packed=False))
+    if _b.data.filepath:
+        paths.add(_b.data.filepath)
+    return {str(path):_sha256(path) if path.is_file() else None
+            for path in sorted({Path(p).absolute() for p in paths if p})}
+
+
+def _png_ok(path,size,depth):
+    import struct
+    if path.stat().st_size<45:
+        return False
+    with path.open('rb') as stream:
+        header = stream.read(25)
+        stream.seek(-12,2)
+        return (header[:16]==b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR' and
+                struct.unpack('>IIB',header[16:])==(*size,depth) and
+                stream.read()==b'\0\0\0\0IEND\xaeB`\x82')
+
+
+def _batch_directory(root,config,resume):
+    import json, hashlib, tempfile
+    data = json.dumps(config,sort_keys=True,allow_nan=False,indent=2).encode()
+    manifest = root/'asdblend.json'
+    if root.is_symlink():
+        raise ValueError('Expected a real output directory')
+    root.mkdir(parents=True,exist_ok=True)
+    if manifest.is_symlink():
+        raise ValueError('Unsafe batch manifest')
+    if manifest.exists():
+        if not resume:
+            raise FileExistsError(f'Batch exists at {root}. Use resume with matching inputs')
+        if manifest.read_bytes()!=data:
+            raise ValueError('Render inputs or settings changed. Choose a new output directory')
+    else:
+        if any(root.iterdir()):
+            raise FileExistsError(f'Expected an empty batch directory: {root}')
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            staged = _os.path.join(tmp,'manifest')
+            with open(staged,'xb') as handle:
+                handle.write(data)
+            _os.link(staged,manifest)
+    receipts = root/('.frames-'+hashlib.sha256(data).hexdigest()[:20])
+    if receipts.is_symlink():
+        raise ValueError('Unsafe frame cache directory')
+    receipts.mkdir(exist_ok=True)
+    return receipts
+
+
+def _receipt(path):
+    return not path.is_symlink() and path.is_file() and path.stat().st_size==0
+
+
+def _batch_plan(root,receipts,schedule,size,depth,repair):
+    # Check every selected destination before writing the first frame.
+    todo,skipped = [],[]
+    for number,time,index in schedule:
+        path = root/f'{number:04d}.png'
+        damaged = None
+        if _os.path.lexists(path):
+            if path.is_symlink() or not path.is_file():
+                raise FileExistsError(f'Unsafe frame destination: {path}')
+            digest = _sha256(path)
+            if _receipt(receipts/(path.name+'.'+digest)) and _png_ok(path,size,depth):
+                skipped.append(number)
+                continue
+            # A checksum proves content, not ownership of a replacement at
+            # the same path. Only repair the inode we actually published.
+            owner = receipts/(path.name+'.owner')
+            original = path.lstat()
+            if (not repair or owner.is_symlink() or not owner.is_file() or
+                    not _os.path.samestat(original,owner.lstat())):
+                raise FileExistsError(f'Unverified frame {path}. Preserve it before retrying')
+            damaged = (original,digest)
+        todo.append((number,time,index,path,damaged))
+    return todo,skipped
+
+
+def _publish_frame(staged,path,receipts,size,depth,damaged):
+    from uuid import uuid4
+    if not _png_ok(staged,size,depth):
+        raise ValueError(f'Incomplete or unexpected PNG: {path}')
+    proof = receipts/(path.name+'.'+_sha256(staged))
+    if _os.path.lexists(proof) and not _receipt(proof):
+        raise FileExistsError(f'Unsafe frame receipt: {proof}')
+    owner = receipts/(path.name+'.owner')
+    if _os.path.lexists(owner) and (owner.is_symlink() or not owner.is_file()):
+        raise FileExistsError(f'Unsafe frame owner: {owner}')
+    backup = None
+    if damaged:
+        original,digest = damaged
+        if not _os.path.samestat(original,path.lstat()) or _sha256(path)!=digest:
+            raise FileExistsError(f'Frame changed during repair: {path}')
+        backup = path.with_name(path.name+'.damaged-'+uuid4().hex)
+        _os.link(path,backup)
+        if not all(_os.path.samestat(original,p.lstat()) for p in (path,backup)):
+            raise FileExistsError(f'Frame changed during repair: {path}')
+        path.unlink()
+    elif _os.path.lexists(path):
+        raise FileExistsError(f'Frame appeared during rendering: {path}')
+    # Keep a hard link for identity even after the numbered path is
+    # deleted. Stage it privately so replacement of an old link is atomic.
+    identity = staged.with_suffix('.owner')
+    _os.link(staged,identity)
+    _os.replace(identity,owner)
+    # Publish the receipt first so an interrupted render can be retried.
+    created = not proof.exists()
+    if created:
+        proof.touch(exist_ok=False)
+    try:
+        _os.link(staged,path)
+    except OSError:
+        if created:
+            proof.unlink()
+        raise
+    staged.unlink()
+    return backup
+
+
+def _batch_timing(scene,frames,fps):
+    from fractions import Fraction
+    render = scene.render
+    start = scene.frame_start
+    rate = render.fps/render.fps_base
+    base = render.frame_map_old/render.frame_map_new
+    step = rate/fps if fps is not None else 1
+    source = _times([start+(n-start)*step for n in frames])
+    # Sampling poses at subframes alone doesn't reproduce Cycles motion
+    # blur at the new rate. Use Blender time remapping for the full shutter
+    # interval, keeping the first output number aligned to the scene start.
+    if step==1:
+        return source,source,{}
+    scale = step*base
+    ratio = Fraction(scale).limit_denominator(900)
+    if not 1<=ratio.numerator<=900 or not _math.isclose(float(ratio),scale,rel_tol=1e-7):
+        raise ValueError('Frame-rate ratio cannot be represented by Blender time remapping (1..900)')
+    offset = start/step-start
+    output = _times([n+offset for n in frames])
+    return source,output,dict(frame_map_old=ratio.numerator,frame_map_new=ratio.denominator)
+
+
+def _batch_config(s,camera,size,samples,depth,fps,revision,remap):
+    render = s.render
+    markers = [(m.frame,m.camera.name) for m in s.timeline_markers if m.camera]
+    return dict(format=1,blender=_b.app.version_string,build=_b.app.build_hash.decode(),
+                  revision=revision,inputs=_render_inputs(),
+                  scene=s.name,camera=camera.name if camera else None,engine=render.engine,
+                  defaultCamera=s.camera.name if s.camera and not camera and not markers else None,
+                  cameraMarkers=[] if camera else markers,remap=[render.frame_map_old,render.frame_map_new],
+                  deliveryRemap=remap,
+                  resolution=list(size),depth=depth,sourceFPS=render.fps/render.fps_base,fps=fps,start=s.frame_start,
+                  pixelAspect=[render.pixel_aspect_x,render.pixel_aspect_y],
+                  colorMode=render.image_settings.color_mode,transparent=render.film_transparent,
+                  samples=samples if samples is not None else s.cycles.samples,
+                  denoise=s.cycles.use_denoising,compositor=render.use_compositing,
+                  device=s.cycles.device,view=s.view_settings.view_transform)
+
+
+def renderBatch(out, frames, revision, scene=None, camera=None, size=None, samples=None, depth=16, fps=None, resume=False, repair=False, progress=None):
+    """Render numbered PNGs in a dedicated directory with scene settings. Supply a revision string for in-memory edits and untracked assets. Size is (width,height) or native. Optional fps remaps time from scene start including the shutter interval. Resume verified files. Repair backs up files damaged in place and rejects replacements. Return frame lists. | py { import bpy }
+bpy.context.scene.render.engine=cycles
+job=renderBatch("proofs",[1,2],"draft",size:(32,18),samples:1)"""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    if not isinstance(revision,str) or not revision.strip():
+        raise ValueError('Supply a nonblank render revision')
+    if repair and not resume:
+        raise ValueError('Repair requires resume')
+    if depth not in (8,16) or type(depth)!=int:
+        raise ValueError('Choose 8 or 16 bit PNG')
+    if samples is not None:
+        _count(samples,1)
+    if fps is not None and (type(fps) not in (int,float) or not _math.isfinite(fps) or fps<=0):
+        raise ValueError('Expected positive finite fps')
+    frames = _times(frames)
+    if any(type(n)!=int for n in frames):
+        raise ValueError('Batch frame numbers must be integers. Use fps for subframes')
+    root = Path(out).absolute()
+    s, = _scene_list(scene)
+    with _active_scene(s):
+        render = s.render
+        width,height = _pixels(size)
+        for key,value in [('resolution_x',width),('resolution_y',height)]:
+            prop = render.bl_rna.properties[key]
+            if type(value)!=int or not prop.hard_min<=value<=prop.hard_max:
+                raise ValueError('Expected valid integer output dimensions')
+        if samples is not None and render.engine!='CYCLES':
+            raise ValueError('Sample override requires Cycles')
+        _check_compositor(s)
+        if isinstance(camera,str):
+            camera = s.objects[camera]
+        if camera is not None and (camera.type!='CAMERA' or s.objects.get(camera.name)!=camera):
+            raise ValueError('Expected a camera in the specified scene')
+        times,indices,remap = _batch_timing(s,frames,fps)
+        size = (width,height)
+        config = _batch_config(s,camera,size,samples,depth,fps,revision,remap)
+        receipts = _batch_directory(root,config,resume)
+        todo,skipped = _batch_plan(root,receipts,zip(frames,times,indices),size,depth,repair)
+        result = dict(output=str(root),rendered=[],skipped=skipped,backups=[],paused=False)
+        if not todo:
+            return result
+        with _at_frames(s), TemporaryDirectory(dir=root) as folder:
+            for number,time,index,path,damaged in todo:
+                if (root/'PAUSE').exists():
+                    result['paused'] = True
+                    break
+                # Camera markers are located in the source timeline.
+                if config['cameraMarkers']:
+                    _set_time(s,time)
+                cam = camera or s.camera
+                staged = Path(folder)/path.name
+                with _settings(render,**remap):
+                    _set_time(s,index)
+                    if not cam or cam.type!='CAMERA':
+                        raise ValueError(f'No active camera at {time}')
+                    if progress:
+                        progress(number,time,str(path))
+                    _render_still(s,cam,(width,height),(0,0,width,height),staged,samples,depth=depth)
+                backup = _publish_frame(staged,path,receipts,size,depth,damaged)
+                if backup:
+                    result['backups'].append(str(backup))
+                result['rendered'].append(number)
+        return result
+
+
 from collections import namedtuple as _namedtuple
 from mathutils import Matrix as _Matrix, Quaternion as _Quaternion
 _Bounds = _namedtuple('Bounds', 'min max')
@@ -329,9 +655,13 @@ def _extents(points):
 def _mesh_parts(obj, evaluated, recursive):
     deps = _b.context.evaluated_depsgraph_get()
     for part in [obj] + (children(obj, True) if recursive else []):
-        if part.type not in {'MESH','CURVE','SURFACE','FONT','META'}:
+        if part.type not in {'MESH','CURVE','SURFACE','FONT','META','CURVES'}:
             continue
         source = part.evaluated_get(deps) if evaluated else part
+        if part.type=='CURVES':
+            if len(source.data.points):
+                yield source.matrix_world, source.data.points
+            continue
         data = source.to_mesh()
         try:
             if data and data.vertices:
@@ -343,7 +673,7 @@ def _mesh_parts(obj, evaluated, recursive):
 def _coords(verts):
     import numpy as np
     coords = np.empty(len(verts)*3,dtype=np.float32)
-    verts.foreach_get('co',coords)
+    verts.foreach_get('position' if len(verts) and isinstance(verts[0],_b.types.CurvePoint) else 'co',coords)
     return coords.reshape(-1,3)
 
 
@@ -378,11 +708,11 @@ def _measure(obj, evaluated, recursive, transform=None, camera=None):
 def _vertices(obj, evaluated, recursive):
     for world,verts in _mesh_parts(obj,evaluated,recursive):
         for v in verts:
-            yield world @ v.co
+            yield world @ (v.position if isinstance(v,_b.types.CurvePoint) else v.co)
 
 
 def bbox(obj, space='world', evaluated=True, recursive=False):
-    """Return axis-aligned min/max Vectors in BU from mesh-convertible vertices, optionally including descendants. Local uses root axes. Linear scan, no instances. | b=bbox(lookup("Cube"))"""
+    """Return axis-aligned min/max Vectors in BU from mesh-convertible vertices and native hair control points (no radius), optionally including descendants. Local uses root axes. Linear scan, no instances. | b=bbox(lookup("Cube"))"""
     if space not in ('world','local'):
         raise ValueError(space)
     inv = None
@@ -536,12 +866,12 @@ def _property(owner, path):
     return path, -1
 
 
-def _editable(owner):
+def _editable(owner, slot):
     ad = owner.animation_data
     if ad and ad.action:
         a = ad.action
         users = a.users - int(a.use_fake_user)
-        if users > 1:
+        if users > 1 and slot is None:
             reason = f'shared action with {users} real users'
         elif len(a.layers) != 1:
             reason = f'expected one layer, found {len(a.layers)}'
@@ -551,11 +881,17 @@ def _editable(owner):
             reason = 'no active action slot'
         elif ad.use_tweak_mode:
             reason = 'NLA tweak mode is active'
+        elif slot is not None and slot not in (ad.action_slot,ad.action_slot.identifier):
+            reason = 'requested slot is not the active slot'
+        elif slot is not None and (ad.action_slot.users()!=[owner] or owner.user_of_id(a)!=1):
+            reason = 'slot must have exactly one binding to this owner'
         else:
             return
-        slot = ad.action_slot.identifier if ad.action_slot else 'none'
+        active = ad.action_slot.identifier if ad.action_slot else 'none'
         raise ValueError(f'Cannot edit action "{a.name}": {reason} '
-                         f'(owner={owner.id_type}, slot={slot})')
+                         f'(owner={owner.id_type}, slot={active})')
+    if slot is not None:
+        raise ValueError('Cannot select a slot without an active action')
 
 
 def _matches_channel(fc, prop, index):
@@ -590,9 +926,9 @@ def _inserted_key(points, frame):
     return None
 
 
-def keys(owner, path, values, interpolation=None):
-    """Insert (frame,value) pairs on native ID RNA property, optionally .x/.y/.z component. Updates named keys only, leaves last value. Existing actions must be single-user with one layer, one strip and an active slot outside tweak mode. Return None. | keys(lookup("Cube"),"location.y",[(1,0),(20,1m)],interpolation:"LINEAR")"""
-    _editable(owner)
+def keys(owner, path, values, interpolation=None, slot=None):
+    """Insert (frame,value) pairs on native ID RNA property, optionally .x/.y/.z component. Updates named keys only, leaves last value. Require a single-user action by default. For shared actions pass the unique active slot or its identifier. One layer and strip, no tweak mode. Return None. | keys(lookup("Cube"),"location.y",[(1,0),(20,1m)],interpolation:"LINEAR")"""
+    _editable(owner,slot)
     prop, index = _property(owner, path)
     if interpolation is not None and interpolation not in _b.types.Keyframe.bl_rna.properties['interpolation'].enum_items.keys():
         raise ValueError(interpolation)
@@ -625,9 +961,9 @@ def keys(owner, path, values, interpolation=None):
                 fc.update()
 
 
-def clearKeys(owner, path, start=None, end=None):
-    """Remove only matching active action keys in inclusive frame range. Omitted endpoints unbounded. Keep curves and other properties. Existing actions must be single-user with one layer, one strip and an active slot outside tweak mode. Return count. | n=clearKeys(lookup("Cube"),"location.y",1,20)"""
-    _editable(owner)
+def clearKeys(owner, path, start=None, end=None, slot=None):
+    """Remove matching keys in inclusive frame range. Omitted endpoints unbounded. Keep curves and other properties. Require a single-user action by default. For shared actions pass the unique active slot or its identifier. One layer and strip, no tweak mode. Return count. | n=clearKeys(lookup("Cube"),"location.y",1,20)"""
+    _editable(owner,slot)
     prop, index = _property(owner, path)
     if start is not None:
         start = _frame32(start)
@@ -644,6 +980,196 @@ def clearKeys(owner, path, start=None, end=None):
                     n += 1
             fc.update()
     return n
+
+
+# Category: animation
+def _scene_list(scenes):
+    if scenes is None:
+        return [_b.context.scene]
+    if isinstance(scenes,(str,_b.types.Scene)):
+        scenes = [scenes]
+    result = [_b.data.scenes[s] if isinstance(s,str) else s for s in scenes]
+    if not result or any(not isinstance(s,_b.types.Scene) for s in result) or len(set(result))!=len(result):
+        raise ValueError('Expected one or more distinct scenes')
+    return result
+
+
+def _times(frames):
+    limits = _b.context.scene.bl_rna.functions['frame_set'].parameters['frame']
+    result = list(frames)
+    if not result or any(type(f) not in (int,float) or not limits.hard_min<=f<=limits.hard_max for f in result):
+        raise ValueError('Expected finite frame times inside Blender range')
+    if len(set(result))!=len(result):
+        raise ValueError('Expected distinct frame times')
+    return result
+
+
+def _current_frame(scene):
+    # Use the scene timeline, before Blender applies render time remapping.
+    return scene.frame_current+scene.frame_subframe
+
+
+def _set_time(scene,frame):
+    whole = _math.floor(frame)
+    scene.frame_set(whole,subframe=frame-whole)
+
+
+@_contextmanager
+def _active_scene(scene):
+    window = _b.context.window
+    previous = window.scene
+    if previous!=scene:
+        window.scene = scene
+    try:
+        yield scene
+    finally:
+        if window.scene!=previous:
+            window.scene = previous
+
+
+@_contextmanager
+def _at_frames(scene):
+    current = _current_frame(scene)
+    camera = scene.camera
+    try:
+        yield
+    finally:
+        _set_time(scene,current)
+        scene.camera = camera
+
+
+def sampleTimeline(frames, sample, scenes=None):
+    """Evaluate sample(scene,frame) in each named or native scene at integer or fractional frames. Return scene/frame/value dictionaries in input order. Restore frame and active scene, re-evaluating animation. Return snapshots from the callback. | fn lens(s,f) { return s.camera.data.lens }
+rows=sampleTimeline([1,1.5,2],lens)"""
+    times = _times(frames)
+    rows = []
+    for scene in _scene_list(scenes):
+        with _active_scene(scene), _at_frames(scene):
+            for frame in times:
+                _set_time(scene,frame)
+                try:
+                    rows.append(dict(scene=scene.name,frame=frame,value=sample(scene,frame)))
+                except Exception as exc:
+                    exc.add_note(f'In scene {scene.name} at frame {frame}')
+                    raise
+    return rows
+
+
+def checkTimeline(frames, measure, minimum=None, maximum=None, scenes=None, name='value', raiseOnFail=True):
+    """Check a finite scalar measure(scene,frame) against inclusive limits. Return sample count, extrema with scenes and frames, failure count and worst violation. Raise on failure unless disabled. | fn lens(s,f) { return s.camera.data.lens }
+stats=checkTimeline([1,2],lens,minimum:1)"""
+    if (minimum is None and maximum is None or
+        any(not _math.isfinite(v) for v in (minimum,maximum) if v is not None) or
+        minimum is not None and maximum is not None and minimum>maximum):
+        raise ValueError('Supply ordered finite lower and/or upper limits')
+    rows = sampleTimeline(frames,measure,scenes)
+    worst,failures = None,0
+    for row in rows:
+        value = row['value'] = float(row['value'])
+        if not _math.isfinite(value):
+            raise ValueError(f"Non-finite {name} in {row['scene']} at frame {row['frame']}")
+        error = max(minimum-value if minimum is not None else 0,value-maximum if maximum is not None else 0)
+        if error>0:
+            failures += 1
+            if worst is None or error>worst['error']:
+                worst = dict(row,error=error)
+    if failures and raiseOnFail:
+        raise ValueError(f"{name} outside [{minimum}, {maximum}] in {worst['scene']} at frame {worst['frame']}: {worst['value']}")
+    key = lambda row:row['value']
+    return dict(passed=not failures,samples=len(rows),minimum=min(rows,key=key),maximum=max(rows,key=key),
+                failures=failures,worst=worst)
+
+
+def _subject(subject,scene,frame):
+    value = subject(scene,frame) if callable(subject) else subject
+    if isinstance(value,str):
+        return scene.objects[value]
+    if isinstance(value,_b.types.Object) and scene.objects.get(value.name)!=value:
+        raise ValueError(f'{value.name} is not in {scene.name}')
+    return value
+
+
+def checkContact(a, b, frames, tolerance=.001, scenes=None, raiseOnFail=True):
+    """Check world distance in BU between two object origins, names, XYZ points or callbacks (scene,frame) returning any of these. Return checkTimeline report. | gap=checkContact("Cube",(0,0,0),[1,1.5])"""
+    if tolerance<0:
+        raise ValueError('Expected nonnegative tolerance')
+    def distance(s,f):
+        p,q = (_xyz(_point(_subject(x,s,f))) for x in (a,b))
+        return (p-q).length
+    return checkTimeline(frames,distance,maximum=tolerance,scenes=scenes,name='contact gap',raiseOnFail=raiseOnFail)
+
+
+def checkFraming(obj, frames, margin=0, camera=None, scenes=None, recursive=False, raiseOnFail=True):
+    """Check the tightest margin in output pixels over evaluated vertices or hair control points. Use object/camera names or Objects, default scene camera. No occlusion test. Return checkTimeline report. | margins=checkFraming("Cube",[1,2],margin:2)"""
+    def clearance(s,f):
+        cam = s.camera if camera is None else _subject(camera,s,f)
+        if not cam or cam.type!='CAMERA':
+            raise ValueError('Expected a camera')
+        cam = cam.evaluated_get(_b.context.evaluated_depsgraph_get())
+        lo,hi = screenBounds(cam,_subject(obj,s,f),recursive)
+        w,h = _pixels(None)
+        return min(lo.x*w,(1-hi.x)*w,lo.y*h,(1-hi.y)*h)
+    return checkTimeline(frames,clearance,minimum=margin,scenes=scenes,name='frame margin',raiseOnFail=raiseOnFail)
+
+
+def _focus_distance(cam):
+    dof = cam.data.dof
+    target = dof.focus_object
+    if target is None:
+        return dof.focus_distance
+    point = target.matrix_world.translation
+    if dof.focus_subtarget and target.pose:
+        bone = target.pose.bones.get(dof.focus_subtarget)
+        if bone:
+            point = target.matrix_world @ bone.head
+    # Blender focuses on a plane perpendicular to the camera's optical axis.
+    axis = cam.matrix_world.col[2].xyz.normalized()
+    return abs((point-cam.matrix_world.translation).dot(axis))
+
+
+def checkCamera(frames, scenes=None, maxMove=None, maxTurn=None, maxLens=None, maxFocus=None, raiseOnFail=True):
+    """Check active camera continuity at ascending times. Report cuts and peak changes per frame in BU, radians, mm and DOF focus distance BU (evaluated object or bone depth, otherwise manual distance). Cuts and exceeded limits fail. | travel=checkCamera([1,1.5,2],maxTurn:5deg)"""
+    from itertools import pairwise
+    limits = dict(move=maxMove,turn=maxTurn,lens=maxLens,focus=maxFocus)
+    times = _times(frames)
+    if len(times)<2 or times!=sorted(times):
+        raise ValueError('Expected at least two increasing frame times')
+    if any(not _math.isfinite(v) or v<0 for v in limits.values() if v is not None):
+        raise ValueError('Expected finite nonnegative camera limits')
+    def pose_at(s,f):
+        if not s.camera:
+            raise ValueError('No active camera')
+        cam = s.camera.evaluated_get(_b.context.evaluated_depsgraph_get())
+        return (cam.name, cam.matrix_world.translation.copy(), cam.matrix_world.to_quaternion(),
+                cam.data.lens, _focus_distance(cam))
+    rows = sampleTimeline(times,pose_at,scenes)
+    peaks,cuts = {},[]
+    for prev,row in pairwise(rows):
+        if prev['scene']!=row['scene']:
+            continue
+        a,p,r,l,d = prev['value']
+        b,q,t,m,e = row['value']
+        where = dict(scene=row['scene'],start=prev['frame'],frame=row['frame'])
+        if a!=b:
+            cuts.append(dict(where,previous=a,camera=b))
+        # atan2 retains small turns that round to zero in acos(w).
+        delta = r.rotation_difference(t)
+        angle = 2*_math.atan2(_math.hypot(delta.x,delta.y,delta.z),abs(delta.w))
+        changes = dict(move=(q-p).length,turn=angle,lens=abs(l-m),focus=abs(d-e))
+        elapsed = row['frame']-prev['frame']
+        for key,change in changes.items():
+            value = change/elapsed
+            if not _math.isfinite(value):
+                raise ValueError(f'Non-finite camera {key} at {where}')
+            if key not in peaks or peaks[key]['value']<value:
+                peaks[key] = dict(where,value=value)
+    exceeded = [k for k,v in limits.items() if v is not None and peaks[k]['value']>v]
+    if raiseOnFail and (cuts or exceeded):
+        if cuts:
+            raise ValueError(f'Camera cut at {cuts[0]}')
+        key = exceeded[0]
+        raise ValueError(f'Camera {key} exceeds {limits[key]} at {peaks[key]}')
+    return dict(passed=not cuts and not exceeded,samples=len(rows),cuts=cuts,peaks=peaks,exceeded=exceeded)
 
 
 # Category: material
@@ -709,25 +1235,64 @@ link(node(m,"ShaderNodeTexNoise"),"Fac",findNode(m,"ShaderNodeBsdfPrincipled"),"
 
 
 # Category: geometry
-def mesh(vertices, faces=(), edges=(), name='Mesh'):
-    """Link and return native mesh Object from local XYZ BU and zero-based index tuples in current collection. Supply valid topology. | o=mesh([(0,0,0),(1,0,0),(0,1,0)],faces:[(0,1,2)])"""
+def _collection(target):
+    if target is None:
+        return _b.context.collection
+    if isinstance(target,str):
+        target = _b.data.collections[target]
+    if not isinstance(target,_b.types.Collection) or not target.is_editable:
+        raise ValueError('Expected an editable Collection or its name')
+    return target
+
+
+@_contextmanager
+def _creation_layer(collection):
+    # Primitive operators use the active layer, ignoring a temporary
+    # context.collection override. Restore the caller's layer on every exit.
+    if collection is None:
+        yield
+        return
+    target = _collection(collection)
+    view = _b.context.view_layer
+    pending = [view.layer_collection]
+    while pending:
+        layer = pending.pop()
+        if not layer.is_visible:
+            continue
+        if layer.collection==target:
+            previous = view.active_layer_collection
+            try:
+                view.active_layer_collection = layer
+                if view.active_layer_collection!=layer:
+                    raise ValueError(f'Cannot activate collection {target.name}')
+                yield
+            finally:
+                view.active_layer_collection = previous
+            return
+        pending.extend(layer.children)
+    raise ValueError(f'Collection {target.name} must be visible in the current view layer')
+
+
+def mesh(vertices, faces=(), edges=(), name='Mesh', collection=None):
+    """Link and return native mesh Object from local XYZ BU and zero-based index tuples in the given collection (default current). Supply valid topology. | o=mesh([(0,0,0),(1,0,0),(0,1,0)],faces:[(0,1,2)])"""
+    target = _collection(collection)
     data = _b.data.meshes.new(name)
     data.from_pydata(vertices,edges,faces)
     data.update()
     o = _b.data.objects.new(name,data)
-    _b.context.collection.objects.link(o)
+    target.objects.link(o)
     return o
 
 
-def box(width, depth, height):
+def box(width, depth, height, collection=None):
     """Link centered XYZ box in BU with unit scale. Return Object. | o=box(4m,2m,85cm)"""
     return mesh([(x*width/2,y*depth/2,z*height/2) for z in (-1,1) for x,y in ((-1,-1),(1,-1),(1,1),(-1,1))],
-                [(3,2,1,0),(4,5,6,7)] + [(i,(i+1)%4,4+(i+1)%4,4+i) for i in range(4)],name='Box')
+                [(3,2,1,0),(4,5,6,7)] + [(i,(i+1)%4,4+(i+1)%4,4+i) for i in range(4)],name='Box',collection=collection)
 
 
-def plane(width, depth):
+def plane(width, depth, collection=None):
     """Link centered XY quad in BU without UVs. Return Object. | o=plane(2m,3m)"""
-    return mesh([(x*width/2,y*depth/2,0) for x,y in ((-1,-1),(1,-1),(1,1),(-1,1))],[(0,1,2,3)],name='Plane')
+    return mesh([(x*width/2,y*depth/2,0) for x,y in ((-1,-1),(1,-1),(1,1),(-1,1))],[(0,1,2,3)],name='Plane',collection=collection)
 
 
 def cylinder(radius, depth, vertices=32):
@@ -767,8 +1332,7 @@ def smooth(obj):
     """Enable face smoothing on single-user Mesh. Return Object. | smooth(cylinder(1,2))"""
     if obj.data.users != 1:
         raise ValueError('Shared mesh')
-    for face in obj.data.polygons:
-        face.use_smooth = True
+    obj.data.polygons.foreach_set('use_smooth',[True]*len(obj.data.polygons))
     return obj
 
 
@@ -830,26 +1394,27 @@ def _xyz(p):
     return v
 
 
-def grid(columns, rows, sample, wrap=False, name='Grid'):
-    """Link a quad mesh from sample(u,v) on [0,1]². Counts are vertices per row and column. wrap joins the last column back to u=0. Return Object. | fn wave(u,v) { return (u,v,u*v) }
+def grid(columns, rows, sample, wrap=False, name='Grid', reverse=False, collection=None):
+    """Link a quad mesh from sample(u,v) on [0,1]². Counts are vertices per row and column. wrap joins the seam. reverse reverses each complete quad tuple, including the first corner. Return Object. | fn wave(u,v) { return (u,v,u*v) }
 o=grid(16,12,wave)"""
-    if columns < (3 if wrap else 2) or rows < 2:
+    if type(columns)!=int or type(rows)!=int or columns < (3 if wrap else 2) or rows < 2:
         raise ValueError('Need at least two rows and two columns (three when wrapped)')
     steps = columns if wrap else columns-1
     points = [_xyz(sample(x/steps,y/(rows-1))) for y in range(rows) for x in range(columns)]
-    return mesh(points,_quads(columns,rows,wrap),name=name)
+    return mesh(points,_quads(columns,rows,wrap,reverse),name=name,collection=collection)
 
 
-def _quads(n, rows, wrap):
+def _quads(n, rows, wrap, reverse=False):
     faces = []
     for j in range(rows-1):
         for i in range(n if wrap else n-1):
             a, b = j*n+i, j*n+(i+1)%n
-            faces.append((a,b,b+n,a+n))
+            face = (a,b,b+n,a+n)
+            faces.append(face[::-1] if reverse else face)
     return faces
 
 
-def loft(sections, resolution=32, caps=True, name='Loft'):
+def loft(sections, resolution=32, caps=True, name='Loft', collection=None):
     """Join ascending elliptical rings (z,rx,ry) or (x,y,z,rx,ry) in local BU with quads and optional end caps. Return mesh Object. | head=loft([(0,.4,.3),(.6,.6,.5),(1,.2,.2)],resolution:48)"""
     points = []
     prev = -_math.inf
@@ -867,15 +1432,15 @@ def loft(sections, resolution=32, caps=True, name='Loft'):
     faces = _quads(resolution,len(levels),True)
     if caps:
         faces += [tuple(reversed(range(resolution))),tuple(range(len(points)-resolution,len(points)))]
-    return mesh(points,faces,name=name)
+    return mesh(points,faces,name=name,collection=collection)
 
 
-def ellipsoid(radii, center=(0,0,0), segments=32, name='Ellipsoid'):
+def ellipsoid(radii, center=(0,0,0), segments=32, name='Ellipsoid', collection=None):
     """Create unit-scale UV mesh Object at center with XYZ radii in BU. | eye=ellipsoid((12mm,11mm,12mm))"""
     radii, center = _xyz(radii), _xyz(center)
     if min(radii) <= 0 or type(segments) != int or segments < 3:
         raise ValueError('Expected positive radii and at least three segments')
-    obj = sphere(1,segments)
+    obj = sphere(1,segments,collection)
     obj.name = name
     obj.location = center
     obj.data.transform(_Matrix.Diagonal((*radii,1)))
@@ -1060,10 +1625,11 @@ def scatter(surface, count, seed=0):
     return roots
 
 
-def strands(paths, radius=.001, taper=0, name='Strands', material=None):
+def strands(paths, radius=.001, taper=0, name='Strands', material=None, collection=None):
     """Batch XYZ paths into one 3D POLY curve Object. Optional fourth value per point multiplies radius in BU. Taper 0 is constant, 1 ends at zero. | hair=strands([[(0,0,0),(0,0,.2)]],radius:.1mm,taper:.9)"""
     if not _math.isfinite(radius) or radius <= 0 or not 0 <= taper <= 1:
         raise ValueError('Expected positive radius and taper in [0,1]')
+    target = _collection(collection)
     data = _b.data.curves.new(name,'CURVE')
     try:
         data.dimensions = '3D'
@@ -1089,11 +1655,68 @@ def strands(paths, radius=.001, taper=0, name='Strands', material=None):
         _b.data.curves.remove(data)
         raise
     obj = _b.data.objects.new(name,data)
-    _b.context.collection.objects.link(obj)
+    target.objects.link(obj)
     return obj
 
 
-def groom(roots, guides=None, length=.1, radius=.001, taper=.9, variation=0, seed=0, name='Groom', material=None):
+def hairCurves(paths, radius=.001, name='Hair', material=None, pointAttributes=None, curveAttributes=None, collection=None, sizes=None, splineType='CATMULL_ROM'):
+    """Batch local XYZ paths into a native CURVES Object. With sizes, pass flat XYZ rows and strand lengths. Radius is scalar or one BU value per point. Named point/curve mappings take float, XYZ or RGBA rows. CATMULL_ROM or POLY. | hair=hairCurves([[(0,0,0),(0,0,.1)]],radius:[.001,0])"""
+    import numpy as np
+    target = _collection(collection)
+    if splineType not in ('CATMULL_ROM','POLY'):
+        raise ValueError('Expected CATMULL_ROM or POLY')
+    if sizes is None:
+        rows = [np.asarray(path,dtype='f') for path in paths]
+        if not rows or any(row.ndim!=2 or row.shape[1]!=3 for row in rows):
+            raise ValueError('Expected one or more paths of XYZ points')
+        sizes = [len(row) for row in rows]
+        paths = np.concatenate(rows)
+    sizes = list(sizes)
+    if not sizes or any(isinstance(n,bool) or not isinstance(n,(int,np.integer)) or n<2 for n in sizes):
+        raise ValueError('Need at least two points per strand')
+    count = sum(map(int,sizes))
+    coords = np.asarray(paths,dtype='f',order='C')
+    if coords.shape!=(count,3) or not np.isfinite(coords).all():
+        raise ValueError('Expected finite XYZ points matching strand sizes')
+    radii = np.asarray(radius,dtype='f',order='C')
+    if radii.ndim==0:
+        radii = np.full(count,radii,dtype='f')
+    if radii.shape!=(count,) or not np.isfinite(radii).all() or (radii<0).any():
+        raise ValueError('Expected finite nonnegative radius per point')
+    data = _b.data.hair_curves.new(name)
+    obj = None
+    try:
+        data.add_curves(list(map(int,sizes)))
+        data.set_types(type=splineType)
+        data.attributes['position'].data.foreach_set('vector',coords.ravel())
+        data.attributes.new('radius','FLOAT','POINT').data.foreach_set('value',radii)
+        for domain,length,attrs in [('POINT',count,pointAttributes),('CURVE',len(sizes),curveAttributes)]:
+            for key,values in ({} if attrs is None else attrs).items():
+                if not isinstance(key,str) or not key.strip() or key in data.attributes:
+                    raise ValueError('Expected unique attribute name: '+str(key))
+                values = np.asarray(values,dtype='f',order='C')
+                formats = {(length,):('FLOAT','value'), (length,3):('FLOAT_VECTOR','vector'),
+                           (length,4):('FLOAT_COLOR','color')}
+                if values.shape not in formats or not np.isfinite(values).all():
+                    raise ValueError(f'{key}: expected {length} finite {domain} values, XYZ or RGBA rows')
+                kind,field = formats[values.shape]
+                attr = data.attributes.new(key,kind,domain)
+                if attr.name!=key:
+                    raise ValueError('Invalid or reserved attribute name: '+key)
+                attr.data.foreach_set(field,values.ravel())
+        if material is not None:
+            data.materials.append(material)
+        obj = _b.data.objects.new(name,data)
+        target.objects.link(obj)
+        return obj
+    except Exception:
+        if obj is not None:
+            _b.data.objects.remove(obj,do_unlink=True)
+        _b.data.hair_curves.remove(data)
+        raise
+
+
+def groom(roots, guides=None, length=.1, radius=.001, taper=.9, variation=0, seed=0, name='Groom', material=None, collection=None):
     """Grow scatter roots along normals by length BU or follow nearest world XYZ guide path at its own length. Seeded fractional length variation. Return one tapered curve Object. | hair=groom(scatter(sphere(),120),length:3cm,variation:.2,seed:5)"""
     from random import Random
     if not _math.isfinite(length) or length <= 0 or not 0 <= variation < 1:
@@ -1116,7 +1739,7 @@ def groom(roots, guides=None, length=.1, radius=.001, taper=.9, variation=0, see
             else:
                 guide = guides[tree.find(point)[1]]
                 yield [point+(p-guide[0])*factor for p in guide]
-    return strands(paths(),radius,taper,name,material)
+    return strands(paths(),radius,taper,name,material,collection)
 
 # Category: camera
 def _pixels(size):
@@ -1188,12 +1811,6 @@ def alignCamera(cam, points, pixels, size=None):
         setattr(data,attr,initial[0])
         data.shift_x,data.shift_y = initial[1:]
         raise
-
-
-# A host may run standalone Python with input bindings in exec(code, env).
-# New public helper names must not silently replace those inputs. Ordinary
-# assignments in the script still follow Python's normal shadowing rules.
-_host_inputs = {k:v for k,v in globals().items() if isinstance(k,str) and not k.startswith('_')}
 
 
 # Category: values
@@ -1476,7 +2093,7 @@ def _inside(point,loop):
                for a,b in zip(loop,loop[1:]+loop[:1]))%2==1
 
 
-def extrude(shape, depth, holes=(), name='Extrusion'):
+def extrude(shape, depth, holes=(), name='Extrusion', collection=None):
     """Extrude a simple XY polygon from z=0 to positive depth in BU. Optional disjoint interior hole polygons. Return capped mesh Object. | plate=extrude(roundedRect(1,.5,.05),.1,holes:[ellipse(.1,.1)])"""
     from mathutils.geometry import tessellate_polygon
     if not _math.isfinite(depth) or depth<=0:
@@ -1510,10 +2127,10 @@ def extrude(shape, depth, holes=(), name='Extrusion'):
         if area<0:
             a,c = c,a
         faces.extend(((c,b,a),(a+n,b+n,c+n)))
-    return mesh(points,faces,name=name)
+    return mesh(points,faces,name=name,collection=collection)
 
 
-def _ring_mesh(rings, caps, name, closed=False, partial=False):
+def _ring_mesh(rings, caps, name, closed=False, partial=False, collection=None):
     # A singleton ring represents a pole. Share its vertex across the fan.
     points,rows,faces = [],[],[]
     for ring in rings:
@@ -1532,10 +2149,10 @@ def _ring_mesh(rings, caps, name, closed=False, partial=False):
         for row in (rows[0][::-1],rows[-1]):
             if len(row)>1:
                 faces.append(row)
-    return mesh(points,faces,name=name)
+    return mesh(points,faces,name=name,collection=collection)
 
 
-def bridge(loopA, loopB, caps=False, name='Bridge'):
+def bridge(loopA, loopB, caps=False, name='Bridge', collection=None):
     """Bridge two equally sized closed XYZ loops in matching order with quads. First seam connects to first seam. Return mesh Object. | part=bridge([(0,0,0),(1,0,0),(0,1,0)],[(0,0,1),(1,0,1),(0,1,1)])"""
     a,b = [[_xyz(p) for p in ring] for ring in (loopA,loopB)]
     if len(a)!=len(b) or len(a)<3:
@@ -1545,10 +2162,10 @@ def bridge(loopA, loopB, caps=False, name='Bridge'):
             raise ValueError('Omit duplicate points in bridge loops')
     if any(p==q for p,q in zip(a,b)):
         raise ValueError('Bridge cannot join coincident loop vertices')
-    return _ring_mesh([a,b],caps,name)
+    return _ring_mesh([a,b],caps,name,collection=collection)
 
 
-def loftProfiles(sections, resolution=None, caps=True, name='Profiles'):
+def loftProfiles(sections, resolution=None, caps=True, name='Profiles', collection=None):
     """Join ascending (z,XY section) rings with quads. Match seams at first points. Equal counts keep corners by default, other counts resample by perimeter to resolution or largest count. Return mesh Object. | hull=loftProfiles([(0,ellipse(.4,.3)),(1,roundedRect(.6,.5,.1))],resolution:48)"""
     rows = [(z,polygon(points)) for z,points in sections]
     if len(rows)<2 or not all(_math.isfinite(z) for z,_ in rows) or any(a[0]>=b[0] for a,b in zip(rows,rows[1:])):
@@ -1560,10 +2177,10 @@ def loftProfiles(sections, resolution=None, caps=True, name='Profiles'):
         if len(loop)!=n:
             ring = pathPoints(spline(ring,closed=True,mode='linear'),n)
         rings.append(ring)
-    return _ring_mesh(rings,caps,name)
+    return _ring_mesh(rings,caps,name,collection=collection)
 
 
-def revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution'):
+def revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution', collection=None):
     """Lathe (radius,z) pairs about +Z from +X in radians. Use bottom-to-top order. Endpoints may lie on the axis. Full turns weld the seam, partial turns can cap both cuts. Return mesh Object. | vase=revolve([(0,0),(.3,0),(.4,.3),(.2,.6)],caps:False)"""
     _count(resolution,3)
     rows = [(r,z) for r,z in profile]
@@ -1580,7 +2197,7 @@ def revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution
             rings.insert(0,[(0,0,rows[0][1])])
         if rows[-1][0]:
             rings.append([(0,0,rows[-1][1])])
-    return _ring_mesh(rings,caps,name,partial=not full)
+    return _ring_mesh(rings,caps,name,partial=not full,collection=collection)
 
 # Category: paths
 def _frames(path, resolution, axis, twist):
@@ -1611,7 +2228,7 @@ def _frames(path, resolution, axis, twist):
         yield t,_xyz(path(t)),x,tangents[i].cross(x)
 
 
-def sweep(path, section, scale=1, twist=0, resolution=32, caps=True, axis=None, name='Sweep'):
+def sweep(path, section, scale=1, twist=0, resolution=32, caps=True, axis=None, name='Sweep', collection=None):
     """Sweep a closed XY section along path(t) with transported frames. Scalar or scale(t), zero only at open tips. Total twist in radians. Optional initial X axis projected across path. Return mesh Object with resolution rings. | path=spline([(0,0,1),(.2,0,.5),(.1,0,0)])
 lock=sweep(path,ellipse(3cm,8mm),scale:profile([(0,.6),(.3,1),(1,0)]),twist:30deg)"""
     loop = polygon(section)
@@ -1622,15 +2239,15 @@ lock=sweep(path,ellipse(3cm,8mm),scale:profile([(0,.6),(.3,1),(1,0)]),twist:30de
         if not _math.isfinite(k) or k<0 or (not k and (closed or t not in (0,1))):
             raise ValueError('Expected positive scale or zero at an open endpoint')
         rings.append([center+(x*u+y*v)*k for u,v in loop] if k else [center])
-    return _ring_mesh(rings,caps,name,closed)
+    return _ring_mesh(rings,caps,name,closed,collection=collection)
 
 
-def tube(path, radius=.01, segments=12, resolution=32, caps=True, name='Tube'):
+def tube(path, radius=.01, segments=12, resolution=32, caps=True, name='Tube', collection=None):
     """Sweep a circular section with positive radius in BU or radius(t). Return mesh Object. | pipe=tube(spline([(0,0,0),(.5,0,1)]),radius:6mm)"""
-    return sweep(path,ellipse(1,1,segments),radius,resolution=resolution,caps=caps,name=name)
+    return sweep(path,ellipse(1,1,segments),radius,resolution=resolution,caps=caps,name=name,collection=collection)
 
 
-def ribbon(path, width, twist=0, resolution=32, axis=None, name='Ribbon'):
+def ribbon(path, width, twist=0, resolution=32, axis=None, name='Ribbon', collection=None):
     """Create an open strip with transported width axis, positive full width in BU or width(t), total twist in radians. Return quad mesh Object. | strap=ribbon(spline([(0,0,0),(0,0,1)]),width:3cm)"""
     points,faces = [],[]
     for t,p,x,_ in _frames(path,resolution,axis,twist):
@@ -1642,11 +2259,12 @@ def ribbon(path, width, twist=0, resolution=32, axis=None, name='Ribbon'):
         faces.append((i,i+1,i+3,i+2))
     if getattr(path,'closed',False):
         faces.append((len(points)-2,len(points)-1,1,0))
-    return mesh(points,faces,name=name)
+    return mesh(points,faces,name=name,collection=collection)
 
 # Category: instancing
-def duplicate(obj, linked=True, name=None):
-    """Link a copy of an Object in the current collection. Share object data by default or copy it with linked:False. Materials and actions stay shared. Return Object. | copy=duplicate(lookup("Cube"),linked:False)"""
+def duplicate(obj, linked=True, name=None, collection=None):
+    """Link a copy of an Object in the specified or current collection. Share object data by default or copy it with linked:False. Materials and actions stay shared. Return Object. | copy=duplicate(lookup("Cube"),linked:False)"""
+    target = _collection(collection)
     copy = obj.copy()
     if _owned in copy:
         del copy[_owned]
@@ -1656,11 +2274,11 @@ def duplicate(obj, linked=True, name=None):
             del copy.data[_owned]
     if name is not None:
         copy.name = name
-    _b.context.collection.objects.link(copy)
+    target.objects.link(copy)
     return copy
 
 
-def _instance_batch(obj, placements, name):
+def _instance_batch(obj, placements, name, collection=None):
     if obj.type not in {'MESH','CURVE','FONT','SURFACE'}:
         raise ValueError('Expected a geometry object')
     points,angles,sizes = [],[],[]
@@ -1672,7 +2290,7 @@ def _instance_batch(obj, placements, name):
         sizes.extend((k,k,k))
     if not points:
         raise ValueError('Need one or more placements')
-    batch = mesh(points,name=name)
+    batch = mesh(points,name=name,collection=collection)
     # Keep instances editable and cheap. One point mesh, one node group,
     # and a live reference to the source, without realizing any duplicates.
     group = _b.data.node_groups.new(name,'GeometryNodeTree')
@@ -1710,7 +2328,7 @@ def _instance_batch(obj, placements, name):
     return batch
 
 
-def instances(obj, roots, align=None, scale=1, seed=0, name='Instances'):
+def instances(obj, roots, align=None, scale=1, seed=0, name='Instances', collection=None):
     """Instance local source geometry on world XYZ points or scatter roots without moving or hiding the original. align:'normal' aims +Z. Scalar scale or seeded (min,max). Return one Geometry Nodes Object. | batch=instances(lookup("Cube"),scatter(sphere(),100),align:"normal",scale:(.01,.04),seed:7)"""
     from random import Random
     rng = Random(seed)
@@ -1729,20 +2347,20 @@ def instances(obj, roots, align=None, scale=1, seed=0, name='Instances'):
                     raise ValueError('Normal alignment requires (position,normal) roots')
                 q = _direction(_xyz(n)).to_track_quat('Z','Y')
             yield p,q,rng.uniform(lo,hi)
-    return _instance_batch(obj,placements(),name)
+    return _instance_batch(obj,placements(),name,collection=collection)
 
 
-def radialArray(obj, count, radius, center=(0,0,0), angle=_math.tau, name='Radial'):
+def radialArray(obj, count, radius, center=(0,0,0), angle=_math.tau, name='Radial', collection=None):
     """Instance local geometry around world +Z at radius BU, +X outward. Full turn omits duplicate, partial arc includes ends. Return one Geometry Nodes Object. | array=radialArray(box(.2,.1,.6),12,2)"""
     _count(count,2)
     if not 0<angle<=_math.tau or not _math.isfinite(radius) or radius<=0:
         raise ValueError('Need positive radius and angle up to one turn')
     center = _xyz(center)
     rotations = (_Quaternion((0,0,1),angle*i/(count-int(angle<_math.tau))) for i in range(count))
-    return _instance_batch(obj,((center+q @ _Vector((radius,0,0)),q,1) for q in rotations),name)
+    return _instance_batch(obj,((center+q @ _Vector((radius,0,0)),q,1) for q in rotations),name,collection=collection)
 
 
-def alongPath(obj, path, count, align=True, name='AlongPath'):
+def alongPath(obj, path, count, align=True, name='AlongPath', collection=None):
     """Repeat local source geometry along a world path at count samples. Aim +Z along tangent by default. Return one Geometry Nodes Object. | batch=alongPath(lookup("Cube"),spline([(0,0,0),(0,0,8)]),4)"""
     def placements():
         if not align:
@@ -1751,10 +2369,9 @@ def alongPath(obj, path, count, align=True, name='AlongPath'):
         else:
             for t,p,x,y in _frames(path,count,None,0):
                 yield p,_Matrix((x,y,x.cross(y))).transposed().to_quaternion(),1
-    return _instance_batch(obj,placements(),name)
+    return _instance_batch(obj,placements(),name,collection=collection)
 
 # Category: rigging
-from contextlib import contextmanager as _contextmanager
 
 
 @_contextmanager
@@ -1801,10 +2418,11 @@ def _fresh_bone(rig,name):
         raise ValueError('Expected a fresh nonblank bone name up to 63 UTF-8 bytes')
 
 
-def armature(name='Rig'):
+def armature(name='Rig', collection=None):
     """Link an empty editable armature Object at world origin without changing selection. | rig=armature("Pilot")"""
+    target = _collection(collection)
     obj = _b.data.objects.new(name,_b.data.armatures.new(name))
-    _b.context.collection.objects.link(obj)
+    target.objects.link(obj)
     return obj
 
 
@@ -2292,18 +2910,14 @@ def outline(obj, width=.005, color=(.01,.01,.01,1)):
 
 
 # Category: lighting
-def rimLight(at, target=(0,0,0), power=500, color=(1,1,1,1), size=1):
+def rimLight(at, target=(0,0,0), power=500, color=(1,1,1,1), size=1, collection=None):
     """Aim a native area light from a chosen back or side position toward a world XYZ or Object target. Size in BU. Return light Object. | rim=rimLight((1,2,3),target:lookup("Cube"),power:300,color:#bceaff)"""
     if not _math.isfinite(size) or size<=0 or not _math.isfinite(power) or power<0:
         raise ValueError('Need positive size and nonnegative power')
     directionTo(_xyz(at),target)
-    obj = light(at,power,'AREA',_rgba(color),size,target)
+    obj = light(at,power,'AREA',_rgba(color),size,target,collection)
     obj.name = 'Rim'
     return obj
-
-
-globals().update(_host_inputs)
-del _host_inputs
 
 
 # Component ownership survives saving, re-opening and checkpoint rollback.
@@ -2321,7 +2935,7 @@ def _component_ids():
         yield from getattr(_b.data,kind,())
 
 
-def _component_plan(entries, previous, targets, found):
+def _component_plan(entries, previous, targets, found, refresh=False):
     # Follow prerequisites when a block is requested. Only a rebuild
     # invalidates consumers, including those whose dependencies changed.
     deps = {name:inputs for name,inputs,_,_ in entries}
@@ -2329,18 +2943,21 @@ def _component_plan(entries, previous, targets, found):
     reasons = {name:[] for name in deps}
     rebuilt = {name:set() for name in deps}
     for name,inputs,digest,_ in entries:
+        reasons_for_build = reasons[name]
         old = previous.get(name,{})
         for source in set(inputs).union(old.get('deps',())):
             if source in consumers:
                 consumers[source].add(name)
         if name in targets:
-            reasons[name].append('requested')
+            reasons_for_build.append('requested')
         if not old:
-            reasons[name].append('new')
+            reasons_for_build.append('new')
+        elif refresh:
+            reasons_for_build.append('refresh local imports')
         elif digest!=old['digest']:
-            reasons[name].append('source or inputs changed')
+            reasons_for_build.append('source or inputs changed')
         if any(token not in found for token in old.get('ids',{})):
-            reasons[name].append('missing data')
+            reasons_for_build.append('missing data')
 
     pending = set(targets or deps)
     visited,dirty = set(),set()
@@ -2403,7 +3020,7 @@ def _rebuild(entries, options):
     for item in _component_ids():
         if not item.library and _owned in item:
             found.setdefault(item[_owned],[]).append(item)
-    plan = _component_plan(entries,previous,targets,found)
+    plan = _component_plan(entries,previous,targets,found,options.get('refresh'))
     result = dict(built=[],kept=[],skipped=[])
     for name,decision in plan.items():
         result[decision['status']].append(name)
@@ -2442,3 +3059,32 @@ def _rebuild(entries, options):
     if options.get('explain'):
         result['diagnostics'] = plan
     return result
+
+
+def _publish_helpers():
+    # Bind the library to its own globals before the script runs. A local
+    # assignment like mesh = api.grid(...) must not break the next api.grid.
+    import sys, types
+    module = types.ModuleType('asdblend','Blender helpers from the current asdblend program.')
+    previous = sys.modules.get(module.__name__)
+    if previous is not None and not getattr(previous,'_asdblend_runtime',False):
+        raise ImportError('Another module already owns the name asdblend')
+    module._asdblend_runtime = True
+    library = globals().copy()
+    for name,value in globals().items():
+        if not isinstance(name,str):
+            continue
+        if isinstance(value,types.FunctionType) and value.__globals__ is globals() and _host_inputs.get(name) is not value:
+            fn = types.FunctionType(value.__code__,library,name,value.__defaults__,value.__closure__)
+            fn.__kwdefaults__ = value.__kwdefaults__
+            library[name] = value = fn
+        elif name not in ('srgb','linear','cycles'):
+            continue
+        if not name.startswith('_'):
+            setattr(module,name,value)
+    sys.modules[module.__name__] = module
+
+
+_publish_helpers()
+globals().update(_host_inputs)
+del _host_inputs

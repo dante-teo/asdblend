@@ -1,6 +1,9 @@
 """Main-thread Blender command loop and one-shot report entry point."""
 import contextlib
 import io
+import hashlib
+import importlib
+from importlib.machinery import NamespaceLoader, PathFinder, SourceFileLoader
 import json
 import os
 import shutil
@@ -21,6 +24,7 @@ for script in ('runtime.py','inspection.py','review.py'):
     exec(compile(path.read_text(),str(path),'exec'),runtime)
     if script=='runtime.py':
         helpers = runtime.copy()
+        helper_module = sys.modules.pop('asdblend')
 
 
 def write(path, data):
@@ -148,7 +152,12 @@ def edit_scope(job, state):
             saved = True
     cwd, search = os.getcwd(),sys.path[:]
     sys.path.insert(0,str(path.parent))
+    if 'import-root' in job['options']:
+        sys.path.insert(1,job['options']['import-root'])
     try:
+        if job['usesRuntime']:
+            if sys.modules.setdefault('asdblend',helper_module) is not helper_module:
+                raise ImportError('Another module already owns the name asdblend')
         if job['options'].get('atomic'):
             backup()
         yield generated,backup
@@ -168,6 +177,8 @@ def edit_scope(job, state):
     finally:
         os.chdir(cwd)
         sys.path[:] = search
+        if sys.modules.get('asdblend') is helper_module:
+            del sys.modules['asdblend']
         if recovery_path != state.get('recovery'):
             recovery_path.unlink(missing_ok=True)
 
@@ -179,53 +190,192 @@ def checkpoint(state, name):
         raise ValueError('Unknown checkpoint: '+str(name)) from None
 
 
-def review(state, options):
-    before = checkpoint(state,options['before']) if 'before' in options else None
-    return runtime['_review'](options,before)
+@contextlib.contextmanager
+def project_imports(job):
+    """Run trusted local modules from source for watch and exec --reload."""
+    if ('watch' not in job and not job['options'].get('reload')) or job['options'].get('no-imports'):
+        yield
+        return
+    entry = Path(job['file']).parent
+    root = Path(job['options'].get('import-root',entry)).resolve()
+    if (not entry.resolve().is_relative_to(root) or
+            any(Path(p).resolve().is_relative_to(root) for p in (sys.prefix,bpy.app.binary_path))):
+        raise ValueError('Choose a project directory separate from Blender and Python')
+    inputs = {}
+    def local(path):
+        # /tmp and /var may be symlinks. Resolve real targets as well so a
+        # link into a different tree does not widen the reload boundary.
+        return (path.is_relative_to(root) or path.is_relative_to(entry)) and path.resolve().is_relative_to(root)
+
+    class Source(SourceFileLoader):
+        def get_code(self,fullname):
+            # Same length and mtime can still mean new contents. Neither
+            # consult nor publish pyc files for these trusted sources.
+            inputs[self.path] = None
+            source = self.get_data(self.path)
+            inputs[self.path] = hashlib.sha256(source).hexdigest()
+            return self.source_to_code(source,self.path)
+
+    class Finder:
+        def find_spec(self,fullname,path=None,target=None):
+            spec = PathFinder.find_spec(fullname,path,target)
+            if spec and isinstance(spec.loader,SourceFileLoader):
+                file = Path(spec.origin).absolute()
+                if local(file):
+                    spec.loader = Source(fullname,str(file))
+            elif spec and spec.loader is None and spec.submodule_search_locations:
+                # Creating __init__.py can turn a namespace into a regular
+                # package and fix a failed "from package import value".
+                for folder in spec.submodule_search_locations:
+                    candidate = Path(folder,'__init__.py').absolute()
+                    if local(candidate) and not candidate.exists():
+                        inputs[str(candidate)] = None
+            elif spec is None:
+                # A broken or deleted sibling may be fixed without editing
+                # the importer. Watch both module and package spellings.
+                leaf = fullname.rsplit('.',1)[-1]
+                if leaf.isidentifier():
+                    for folder in sys.path if path is None else path:
+                        if isinstance(folder,str) and local(Path(folder).absolute()):
+                            for item in (leaf+'.py',leaf+'/__init__.py'):
+                                candidate = Path(folder,item).absolute()
+                                if local(candidate) and not candidate.exists():
+                                    inputs[str(candidate)] = None
+            return spec
+
+    def evict():
+        # Only source modules in the project tree. Never reload Blender,
+        # extension modules, or modules from unrelated search roots.
+        # Resolve nested namespace paths while all parents are still loaded.
+        remove = []
+        for name,module in list(sys.modules.items()):
+            spec = getattr(module,'__spec__',None)
+            if spec and ((isinstance(spec.loader,SourceFileLoader) and spec.origin and
+                    local(Path(spec.origin).absolute())) or
+                    (isinstance(spec.loader,NamespaceLoader) and
+                     any(local(Path(p).absolute()) for p in spec.submodule_search_locations))):
+                remove.append(name)
+        for name in remove:
+            sys.modules.pop(name,None)
+
+    finder = Finder()
+    evict()
+    importlib.invalidate_caches()
+    # A previous ordinary exec may have cached a different project's look.py
+    # or package. Python checks sys.modules before consulting any finder.
+    # Suspend the whole conflicting package, including already loaded children.
+    shadowed = set()
+    protected = sys.stdlib_module_names | {'bpy','bpy_extras','asdblend'}
+    for folder in {entry,root}:
+        for item in folder.iterdir():
+            name = item.stem if item.suffix=='.py' else item.name
+            if name not in sys.modules or name in protected or not name.isidentifier():
+                continue
+            spec = getattr(sys.modules[name],'__spec__',None)
+            if not spec or not isinstance(spec.loader,(SourceFileLoader,NamespaceLoader)):
+                continue
+            if not local(item):
+                continue
+            if item.is_dir() or (item.suffix=='.py' and item.is_file()):
+                shadowed.add(name)
+    saved = {k:v for k,v in sys.modules.copy().items() if k.partition('.')[0] in shadowed}
+    sys.meta_path.insert(sys.meta_path.index(PathFinder),finder)
+    try:
+        for name in saved:
+            del sys.modules[name]
+        yield inputs
+    finally:
+        sys.meta_path.remove(finder)
+        try:
+            evict()
+        finally:
+            sys.modules.update(saved)
 
 
-def execute(job, state):
-    options = job['options']
-    env = helpers.copy() if job['usesRuntime'] else {}
-    env.update(__name__='__main__',__file__=job['file'])
-    with edit_scope(job,state) as (generated,backup):
-        watch = state.get('watch')
-        reset = None
-        if watch:
-            # Plain scripts may freely create objects. Replaying them on the
-            # last result would accumulate copies. Also reset on removal of
-            # a component, since an ordinary exec preserves omitted blocks.
-            old = watch.get('components')
-            if old is not None and (not old or not set(old)<=set(job['components'])):
-                reset = watch['base']
-        if job['components']:
-            target = options.get('component')
-            env['__asdb_options__'] = dict(targets=[target] if target else [],backup=backup,
-                                           explain=options.get('explain'))
-        with changes(state,reset):
-            exec(compile(job['code'],generated,'exec'),env)
-        # Don't dump thousands of names into every agent turn. The complete
-        # list remains available from inspect --changed until the next edit.
-        changed = state['changed']
-        limit = 20
-        result = dict(changed={k:names[:limit] for k,names in changed.items()})
-        if any(len(names)>limit for names in changed.values()):
-            result['changeCounts'] = {k:len(names) for k,names in changed.items()}
-            result['truncated'] = True
-        if job['components']:
-            result.update(env['__asdb_result__'])
-        if 'fields' in options:
-            result['object'] = runtime['_details'](bpy.context.scene.objects[options['object']],
-                                                   options['fields'].split(','))
-        if 'preview' in options:
-            result['preview'] = review(state,dict(options,output=options['preview']))
-        if 'output' in options:
-            export_copy(options['output'])
-            result['saved'] = options['output']
+def report(command,options,state):
+    # Frame evaluation re-applies keys. Isolate a whole request, including
+    # previews attached to an edit, to preserve live unkeyed overrides.
+    if 'dir' in state and options.keys() & {'frame','frames','scene','scenes','scene-settings'}:
+        return frame_report(dict(command=command,options=options),state)
+    if command in ('preview','compare'):
+        before = checkpoint(state,options['before']) if 'before' in options else None
+        return runtime['_review'](options,before)
+    if 'scene' in options:
+        bpy.context.window.scene = bpy.data.scenes[options['scene']]
+    if 'frame' in options:
+        runtime['_set_time'](bpy.context.scene,runtime['_frame_list'](options['frame'])[0])
+    return runtime['_report'](options,state.get('changed',{}))
+
+
+def execute(job,state):
+    watch = state.get('watch')
+    with edit_scope(job,state) as (generated,backup), project_imports(job) as inputs:
+        # First attachment must discover imports even in saved components.
+        # Keep refresh pending through rollback, and track failed imports so
+        # a sibling-only fix can trigger the next attempt.
+        tracking = watch is not None and inputs is not None
+        if tracking:
+            known = watch.setdefault('imports',{})
+            known.update(job['changedImports'])
+            watch['refresh'] = watch.get('refresh',True) or bool(job['changedImports'])
+        refresh = watch['refresh'] if tracking else inputs is not None
+        try:
+            result = apply_edit(job,state,generated,backup,refresh)
+            if tracking:
+                watch['refresh'] = False
+                if not result.get('kept') and not result.get('skipped'):
+                    known.clear()
+                result['changedImports'] = list(job['changedImports'])
+        finally:
+            if tracking:
+                known.update(inputs)
+                job['imports'] = known
+        if inputs is not None:
+            result['imports'] = sorted(known if tracking else inputs)
         if watch:
             watch['components'] = job['components']
             result['revision'] = job['revision']
         return result
+
+
+def apply_edit(job,state,generated,backup,refresh):
+    options = job['options']
+    env = helpers.copy() if job['usesRuntime'] else {}
+    env.update(__name__='__main__',__file__=job['file'])
+    watch = state.get('watch')
+    reset = None
+    if watch:
+        # Plain scripts may freely create objects. Replaying them on the
+        # last result would accumulate copies. Also reset on removal of
+        # a component, since an ordinary exec preserves omitted blocks.
+        old = watch.get('components')
+        if old is not None and (not old or not set(old)<=set(job['components'])):
+            reset = watch['base']
+    if job['components']:
+        target = options.get('component')
+        env['__asdb_options__'] = dict(targets=[target] if target else [],backup=backup,
+                                       explain=options.get('explain'),refresh=refresh)
+    with changes(state,reset):
+        exec(compile(job['code'],generated,'exec'),env)
+    # Don't dump thousands of names into every agent turn. The complete
+    # list remains available from inspect --changed until the next edit.
+    changed = state['changed']
+    limit = 20
+    result = dict(changed={k:names[:limit] for k,names in changed.items()})
+    if any(len(names)>limit for names in changed.values()):
+        result['changeCounts'] = {k:len(names) for k,names in changed.items()}
+        result['truncated'] = True
+    if job['components']:
+        result.update(env['__asdb_result__'])
+    if 'fields' in options:
+        result['object'] = runtime['_details'](bpy.context.scene.objects[options['object']],
+                                               options['fields'].split(','))
+    if 'preview' in options:
+        result['preview'] = report('preview',dict(options,output=options['preview']),state)
+    if 'output' in options:
+        export_copy(options['output'])
+        result['saved'] = options['output']
+    return result
 
 
 def restore_copy(state,source):
@@ -297,19 +447,10 @@ def command(job, state):
         name = job.get('arg') or next(reversed(checkpoints),None)
         restore_copy(state,checkpoint(state,name)[0])
         return dict(restored=name)
-    if 'frame' in opt:
-        scene = bpy.context.scene
-        limits = scene.bl_rna.functions['frame_set'].parameters['frame']
-        target = int(opt['frame'])
-        if not limits.hard_min <= target <= limits.hard_max:
-            raise ValueError('Frame outside Blender range')
-        if 'dir' in state:
-            return frame_report(job,state)
-        scene.frame_set(target)
-    if cmd in ('inspect','doctor'):
-        return runtime['_report'](opt,state.get('changed',{}))
-    if cmd in ('preview','compare'):
-        return review(state,opt)
+    if cmd=='render':
+        return runtime['_render_job'](opt)
+    if cmd in ('inspect','doctor','preview','compare'):
+        return report(cmd,opt,state)
     raise ValueError('Unknown command '+cmd)
 
 
@@ -359,6 +500,8 @@ def reply(job,state):
             message = dict(error=str(exc),superseded=True)
         except BaseException as exc:
             message = dict(error=str(exc) or type(exc).__name__)
+    if 'imports' in job:
+        message['imports'] = job['imports']
     return dict(message,stdout=out.getvalue(),stderr=err.getvalue())
 
 

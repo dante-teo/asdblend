@@ -263,7 +263,9 @@ test("live checkpoints, rollback, named isolation, mapped errors, input safety a
     );
     assert.equal(inspect().objects, 3);
     assert.deepEqual(get("base.blend"), original);
-    exec('py { assert "sphere" not in globals() and "obj" not in globals() }');
+    exec(
+      'py { import sys; assert "sphere" not in globals() and "obj" not in globals() and "asdblend" not in sys.modules }',
+    );
     exec('print(1)\npy { assert "sphere" not in globals() }', "--no-lib");
   }, "base.blend");
   fails(() => call("session", "status"), /No running session/);

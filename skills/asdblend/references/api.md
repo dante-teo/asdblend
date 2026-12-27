@@ -4,4 +4,6 @@ Use api --category animation --examples for keys and clearKeys. Key camera lens 
 
 Filled curves discard Z. Keep fill:False for 3D paths. Blender can reuse a nearby key within 0.01 frame. clearKeys uses inclusive endpoints at Blender precision. Sequence frames must fit Blender’s frame_set limits.
 
+See [animation projects](production.md) for `sampleTimeline`, `checkTimeline`, `checkContact`, `checkFraming`, `checkCamera`, `hairCurves` and `renderBatch`. For a shared action choose the exact active slot with `slot:owner.animation_data.action_slot` only after checking bindings.
+
 For procedural surfaces start with grid, loft or ellipsoid. For weighted local edits use near then deform or inflate with a fresh key. Paint a mask into a point color attribute and pass its name to procedural. Create one surfaceSampler per evaluated shape, then reuse it for many rays. For hair use a seeded scatter on mesh or mask, followed by groom with optional guide paths. Use strands for hand-authored paths. For a fixed camera pose use landmarks and alignCamera to fit reference pixels. Check residual error and a matching render. Query individual signatures with api NAME.

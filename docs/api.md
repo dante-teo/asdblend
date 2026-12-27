@@ -4,6 +4,8 @@ Use `asdblend api` for signatures, `asdblend api NAME` for an example, or add `-
 
 ## Finding a helper
 
+In a mixed program a sibling Python module can use `import asdblend as ab` and call `ab.grid(..., collection=group)`. See the [production guide](production.md) for examples and scope.
+
 ```sh
 asdblend api --category animation --examples
 asdblend api --search socket --json
@@ -67,7 +69,7 @@ Return file Object by exact name, raises KeyError if absent. Pure.
 o = lookup("Cube")
 ```
 
-## sphere(radius=1, segments=32)
+## sphere(radius=1, segments=32, collection=None)
 
 Add active UV sphere at origin in BU, integer segments. Return Object.
 
@@ -111,7 +113,7 @@ region(o,"tip",[0])
 displace(o@tip,1mm,key:"Lift")
 ```
 
-## curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None)
+## curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None, collection=None)
 
 Link POLY curve Object from XYZ triples with bevel radius in local BU. Fill flattens to XY. Extrude each side in BU. Optional curve profile overrides radius. Return Object.
 
@@ -143,7 +145,7 @@ Append Material to data slots. Return None. Existing polygon indices unchanged.
 assign(sphere(),material())
 ```
 
-## camera(at, target=(0,0,0), lens=50)
+## camera(at, target=(0,0,0), lens=50, collection=None)
 
 Add active perspective camera Object aimed from at toward target in world BU, lens in mm. Return Object.
 
@@ -151,7 +153,7 @@ Add active perspective camera Object aimed from at toward target in world BU, le
 cam=camera((0,-5,2))
 ```
 
-## light(at, power=500, type="POINT", color=None, size=None, target=None)
+## light(at, power=500, type="POINT", color=None, size=None, target=None, collection=None)
 
 Add active native light at world XYZ BU with Blender energy, optional linear color, area size BU and aim target. Return Object.
 
@@ -166,6 +168,16 @@ Set scene camera if supplied, engine, Cycles samples, optional denoise and fps, 
 ```text
 camera((0,-5,2))
 render(out:"view.png")
+```
+
+## renderBatch(out, frames, revision, scene=None, camera=None, size=None, samples=None, depth=16, fps=None, resume=False, repair=False, progress=None)
+
+Render numbered PNGs in a dedicated directory with scene settings. Supply a revision string for in-memory edits and untracked assets. Size is (width,height) or native. Optional fps remaps time from scene start including the shutter interval. Resume verified files. Repair backs up files damaged in place and rejects replacements. Return frame lists.
+
+```text
+py { import bpy }
+bpy.context.scene.render.engine=cycles
+job=renderBatch("proofs",[1,2],"draft",size:(32,18),samples:1)
 ```
 
 ## find(pattern='*', type=None, collection=None, visible=None)
@@ -186,7 +198,7 @@ parts=children(lookup("Cube"),recursive:True)
 
 ## bbox(obj, space='world', evaluated=True, recursive=False)
 
-Return axis-aligned min/max Vectors in BU from mesh-convertible vertices, optionally including descendants. Local uses root axes. Linear scan, no instances.
+Return axis-aligned min/max Vectors in BU from mesh-convertible vertices and native hair control points (no radius), optionally including descendants. Local uses root axes. Linear scan, no instances.
 
 ```text
 b=bbox(lookup("Cube"))
@@ -280,20 +292,62 @@ Move unparented unshifted perspective camera along its existing axes to fit eval
 fitCamera(lookup("Camera"),[lookup("Cube")])
 ```
 
-## keys(owner, path, values, interpolation=None)
+## keys(owner, path, values, interpolation=None, slot=None)
 
-Insert (frame,value) pairs on native ID RNA property, optionally .x/.y/.z component. Updates named keys only, leaves last value. Existing actions must be single-user with one layer, one strip and an active slot outside tweak mode. Return None.
+Insert (frame,value) pairs on native ID RNA property, optionally .x/.y/.z component. Updates named keys only, leaves last value. Require a single-user action by default. For shared actions pass the unique active slot or its identifier. One layer and strip, no tweak mode. Return None.
 
 ```text
 keys(lookup("Cube"),"location.y",[(1,0),(20,1m)],interpolation:"LINEAR")
 ```
 
-## clearKeys(owner, path, start=None, end=None)
+## clearKeys(owner, path, start=None, end=None, slot=None)
 
-Remove only matching active action keys in inclusive frame range. Omitted endpoints unbounded. Keep curves and other properties. Existing actions must be single-user with one layer, one strip and an active slot outside tweak mode. Return count.
+Remove matching keys in inclusive frame range. Omitted endpoints unbounded. Keep curves and other properties. Require a single-user action by default. For shared actions pass the unique active slot or its identifier. One layer and strip, no tweak mode. Return count.
 
 ```text
 n=clearKeys(lookup("Cube"),"location.y",1,20)
+```
+
+## sampleTimeline(frames, sample, scenes=None)
+
+Evaluate sample(scene,frame) in each named or native scene at integer or fractional frames. Return scene/frame/value dictionaries in input order. Restore frame and active scene, re-evaluating animation. Return snapshots from the callback.
+
+```text
+fn lens(s,f) { return s.camera.data.lens }
+rows=sampleTimeline([1,1.5,2],lens)
+```
+
+## checkTimeline(frames, measure, minimum=None, maximum=None, scenes=None, name='value', raiseOnFail=True)
+
+Check a finite scalar measure(scene,frame) against inclusive limits. Return sample count, extrema with scenes and frames, failure count and worst violation. Raise on failure unless disabled.
+
+```text
+fn lens(s,f) { return s.camera.data.lens }
+stats=checkTimeline([1,2],lens,minimum:1)
+```
+
+## checkContact(a, b, frames, tolerance=.001, scenes=None, raiseOnFail=True)
+
+Check world distance in BU between two object origins, names, XYZ points or callbacks (scene,frame) returning any of these. Return checkTimeline report.
+
+```text
+gap=checkContact("Cube",(0,0,0),[1,1.5])
+```
+
+## checkFraming(obj, frames, margin=0, camera=None, scenes=None, recursive=False, raiseOnFail=True)
+
+Check the tightest margin in output pixels over evaluated vertices or hair control points. Use object/camera names or Objects, default scene camera. No occlusion test. Return checkTimeline report.
+
+```text
+margins=checkFraming("Cube",[1,2],margin:2)
+```
+
+## checkCamera(frames, scenes=None, maxMove=None, maxTurn=None, maxLens=None, maxFocus=None, raiseOnFail=True)
+
+Check active camera continuity at ascending times. Report cuts and peak changes per frame in BU, radians, mm and DOF focus distance BU (evaluated object or bone depth, otherwise manual distance). Cuts and exceeded limits fail.
+
+```text
+travel=checkCamera([1,1.5,2],maxTurn:5deg)
 ```
 
 ## uniqueMaterial(obj, slot=0)
@@ -345,15 +399,15 @@ m=material()
 link(node(m,"ShaderNodeTexNoise"),"Fac",findNode(m,"ShaderNodeBsdfPrincipled"),"Roughness")
 ```
 
-## mesh(vertices, faces=(), edges=(), name='Mesh')
+## mesh(vertices, faces=(), edges=(), name='Mesh', collection=None)
 
-Link and return native mesh Object from local XYZ BU and zero-based index tuples in current collection. Supply valid topology.
+Link and return native mesh Object from local XYZ BU and zero-based index tuples in the given collection (default current). Supply valid topology.
 
 ```text
 o=mesh([(0,0,0),(1,0,0),(0,1,0)],faces:[(0,1,2)])
 ```
 
-## box(width, depth, height)
+## box(width, depth, height, collection=None)
 
 Link centered XYZ box in BU with unit scale. Return Object.
 
@@ -361,7 +415,7 @@ Link centered XYZ box in BU with unit scale. Return Object.
 o=box(4m,2m,85cm)
 ```
 
-## plane(width, depth)
+## plane(width, depth, collection=None)
 
 Link centered XY quad in BU without UVs. Return Object.
 
@@ -441,16 +495,16 @@ Select CPU or available Cycles GPU backend for current session, enabling matchin
 device("CPU")
 ```
 
-## grid(columns, rows, sample, wrap=False, name='Grid')
+## grid(columns, rows, sample, wrap=False, name='Grid', reverse=False, collection=None)
 
-Link a quad mesh from sample(u,v) on [0,1]². Counts are vertices per row and column. wrap joins the last column back to u=0. Return Object.
+Link a quad mesh from sample(u,v) on [0,1]². Counts are vertices per row and column. wrap joins the seam. reverse reverses each complete quad tuple, including the first corner. Return Object.
 
 ```text
 fn wave(u,v) { return (u,v,u*v) }
 o=grid(16,12,wave)
 ```
 
-## loft(sections, resolution=32, caps=True, name='Loft')
+## loft(sections, resolution=32, caps=True, name='Loft', collection=None)
 
 Join ascending elliptical rings (z,rx,ry) or (x,y,z,rx,ry) in local BU with quads and optional end caps. Return mesh Object.
 
@@ -458,7 +512,7 @@ Join ascending elliptical rings (z,rx,ry) or (x,y,z,rx,ry) in local BU with quad
 head=loft([(0,.4,.3),(.6,.6,.5),(1,.2,.2)],resolution:48)
 ```
 
-## ellipsoid(radii, center=(0,0,0), segments=32, name='Ellipsoid')
+## ellipsoid(radii, center=(0,0,0), segments=32, name='Ellipsoid', collection=None)
 
 Create unit-scale UV mesh Object at center with XYZ radii in BU.
 
@@ -525,7 +579,7 @@ Sample seeded world-space (position,normal) roots by triangle area. Object uses 
 roots=scatter(sphere(),100,seed:7)
 ```
 
-## strands(paths, radius=.001, taper=0, name='Strands', material=None)
+## strands(paths, radius=.001, taper=0, name='Strands', material=None, collection=None)
 
 Batch XYZ paths into one 3D POLY curve Object. Optional fourth value per point multiplies radius in BU. Taper 0 is constant, 1 ends at zero.
 
@@ -533,7 +587,15 @@ Batch XYZ paths into one 3D POLY curve Object. Optional fourth value per point m
 hair=strands([[(0,0,0),(0,0,.2)]],radius:.1mm,taper:.9)
 ```
 
-## groom(roots, guides=None, length=.1, radius=.001, taper=.9, variation=0, seed=0, name='Groom', material=None)
+## hairCurves(paths, radius=.001, name='Hair', material=None, pointAttributes=None, curveAttributes=None, collection=None, sizes=None, splineType='CATMULL_ROM')
+
+Batch local XYZ paths into a native CURVES Object. With sizes, pass flat XYZ rows and strand lengths. Radius is scalar or one BU value per point. Named point/curve mappings take float, XYZ or RGBA rows. CATMULL_ROM or POLY.
+
+```text
+hair=hairCurves([[(0,0,0),(0,0,.1)]],radius:[.001,0])
+```
+
+## groom(roots, guides=None, length=.1, radius=.001, taper=.9, variation=0, seed=0, name='Groom', material=None, collection=None)
 
 Grow scatter roots along normals by length BU or follow nearest world XYZ guide path at its own length. Seeded fractional length variation. Return one tapered curve Object.
 
@@ -690,7 +752,7 @@ Return centered counterclockwise XY section in BU with segments per quarter-circ
 section=roundedRect(.6,.4,5cm)
 ```
 
-## extrude(shape, depth, holes=(), name='Extrusion')
+## extrude(shape, depth, holes=(), name='Extrusion', collection=None)
 
 Extrude a simple XY polygon from z=0 to positive depth in BU. Optional disjoint interior hole polygons. Return capped mesh Object.
 
@@ -698,7 +760,7 @@ Extrude a simple XY polygon from z=0 to positive depth in BU. Optional disjoint 
 plate=extrude(roundedRect(1,.5,.05),.1,holes:[ellipse(.1,.1)])
 ```
 
-## bridge(loopA, loopB, caps=False, name='Bridge')
+## bridge(loopA, loopB, caps=False, name='Bridge', collection=None)
 
 Bridge two equally sized closed XYZ loops in matching order with quads. First seam connects to first seam. Return mesh Object.
 
@@ -706,7 +768,7 @@ Bridge two equally sized closed XYZ loops in matching order with quads. First se
 part=bridge([(0,0,0),(1,0,0),(0,1,0)],[(0,0,1),(1,0,1),(0,1,1)])
 ```
 
-## loftProfiles(sections, resolution=None, caps=True, name='Profiles')
+## loftProfiles(sections, resolution=None, caps=True, name='Profiles', collection=None)
 
 Join ascending (z,XY section) rings with quads. Match seams at first points. Equal counts keep corners by default, other counts resample by perimeter to resolution or largest count. Return mesh Object.
 
@@ -714,7 +776,7 @@ Join ascending (z,XY section) rings with quads. Match seams at first points. Equ
 hull=loftProfiles([(0,ellipse(.4,.3)),(1,roundedRect(.6,.5,.1))],resolution:48)
 ```
 
-## revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution')
+## revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution', collection=None)
 
 Lathe (radius,z) pairs about +Z from +X in radians. Use bottom-to-top order. Endpoints may lie on the axis. Full turns weld the seam, partial turns can cap both cuts. Return mesh Object.
 
@@ -722,7 +784,7 @@ Lathe (radius,z) pairs about +Z from +X in radians. Use bottom-to-top order. End
 vase=revolve([(0,0),(.3,0),(.4,.3),(.2,.6)],caps:False)
 ```
 
-## sweep(path, section, scale=1, twist=0, resolution=32, caps=True, axis=None, name='Sweep')
+## sweep(path, section, scale=1, twist=0, resolution=32, caps=True, axis=None, name='Sweep', collection=None)
 
 Sweep a closed XY section along path(t) with transported frames. Scalar or scale(t), zero only at open tips. Total twist in radians. Optional initial X axis projected across path. Return mesh Object with resolution rings.
 
@@ -731,7 +793,7 @@ path=spline([(0,0,1),(.2,0,.5),(.1,0,0)])
 lock=sweep(path,ellipse(3cm,8mm),scale:profile([(0,.6),(.3,1),(1,0)]),twist:30deg)
 ```
 
-## tube(path, radius=.01, segments=12, resolution=32, caps=True, name='Tube')
+## tube(path, radius=.01, segments=12, resolution=32, caps=True, name='Tube', collection=None)
 
 Sweep a circular section with positive radius in BU or radius(t). Return mesh Object.
 
@@ -739,7 +801,7 @@ Sweep a circular section with positive radius in BU or radius(t). Return mesh Ob
 pipe=tube(spline([(0,0,0),(.5,0,1)]),radius:6mm)
 ```
 
-## ribbon(path, width, twist=0, resolution=32, axis=None, name='Ribbon')
+## ribbon(path, width, twist=0, resolution=32, axis=None, name='Ribbon', collection=None)
 
 Create an open strip with transported width axis, positive full width in BU or width(t), total twist in radians. Return quad mesh Object.
 
@@ -747,15 +809,15 @@ Create an open strip with transported width axis, positive full width in BU or w
 strap=ribbon(spline([(0,0,0),(0,0,1)]),width:3cm)
 ```
 
-## duplicate(obj, linked=True, name=None)
+## duplicate(obj, linked=True, name=None, collection=None)
 
-Link a copy of an Object in the current collection. Share object data by default or copy it with linked:False. Materials and actions stay shared. Return Object.
+Link a copy of an Object in the specified or current collection. Share object data by default or copy it with linked:False. Materials and actions stay shared. Return Object.
 
 ```text
 copy=duplicate(lookup("Cube"),linked:False)
 ```
 
-## instances(obj, roots, align=None, scale=1, seed=0, name='Instances')
+## instances(obj, roots, align=None, scale=1, seed=0, name='Instances', collection=None)
 
 Instance local source geometry on world XYZ points or scatter roots without moving or hiding the original. align:'normal' aims +Z. Scalar scale or seeded (min,max). Return one Geometry Nodes Object.
 
@@ -763,7 +825,7 @@ Instance local source geometry on world XYZ points or scatter roots without movi
 batch=instances(lookup("Cube"),scatter(sphere(),100),align:"normal",scale:(.01,.04),seed:7)
 ```
 
-## radialArray(obj, count, radius, center=(0,0,0), angle=_math.tau, name='Radial')
+## radialArray(obj, count, radius, center=(0,0,0), angle=_math.tau, name='Radial', collection=None)
 
 Instance local geometry around world +Z at radius BU, +X outward. Full turn omits duplicate, partial arc includes ends. Return one Geometry Nodes Object.
 
@@ -771,7 +833,7 @@ Instance local geometry around world +Z at radius BU, +X outward. Full turn omit
 array=radialArray(box(.2,.1,.6),12,2)
 ```
 
-## alongPath(obj, path, count, align=True, name='AlongPath')
+## alongPath(obj, path, count, align=True, name='AlongPath', collection=None)
 
 Repeat local source geometry along a world path at count samples. Aim +Z along tangent by default. Return one Geometry Nodes Object.
 
@@ -779,7 +841,7 @@ Repeat local source geometry along a world path at count samples. Aim +Z along t
 batch=alongPath(lookup("Cube"),spline([(0,0,0),(0,0,8)]),4)
 ```
 
-## armature(name='Rig')
+## armature(name='Rig', collection=None)
 
 Link an empty editable armature Object at world origin without changing selection.
 
@@ -949,7 +1011,7 @@ Append an inverted hull outline on a single-user mesh. Width is in local BU. App
 ink=outline(smooth(sphere()),width:1cm,color:#171625)
 ```
 
-## rimLight(at, target=(0,0,0), power=500, color=(1,1,1,1), size=1)
+## rimLight(at, target=(0,0,0), power=500, color=(1,1,1,1), size=1, collection=None)
 
 Aim a native area light from a chosen back or side position toward a world XYZ or Object target. Size in BU. Return light Object.
 
@@ -958,6 +1020,8 @@ rim=rimLight((1,2,3),target:lookup("Cube"),power:300,color:#bceaff)
 ```
 
 ## Render destinations
+
+Use [renderBatch](production.md#resume-a-frame-sequence) for a dedicated, resumable PNG directory. The following rules describe the simpler `render` helper.
 
 For a single image, use a fresh `.png` path. With `frames`, supply a directory and distinct integer frame numbers. For example, `render(out:"review",frames:[1,21],size:(24,16),samples:1)` writes `review/0001.png` and `review/0021.png`. Blender’s supported frame limits apply even when the scene playback range is shorter.
 

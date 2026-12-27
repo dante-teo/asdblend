@@ -98,7 +98,7 @@ Pass the Blender data-block that owns the property. For instance, `cam` owns `lo
 
 Blender can reuse a key within 0.01 frame of the requested time. Interpolation follows the updated key. For removal, inclusive endpoints use Blender’s single-precision frame coordinates. Removal leaves empty curves in place.
 
-**Order matters for shared actions.** Blender 5.3.1 can put camera transforms and lens animation in two slots of one action. Once both owners use that action, `keys` and `clearKeys` reject further edits to it. In a new scene, finish edits on the first owner before keying the second. For existing shared actions, inspect the slots in Blender and use native Python for deliberate slot-specific edits.
+**Choose the action owner and slot.** Blender 5.3.1 can put camera transforms and lens animation in two slots of one action. Inspect `--camera --fields action,dataAction`. Once both owners use that action, `keys` and `clearKeys` require an [explicit slot](production.md#select-a-shared-action-slot). For example, use `keys(cam.data,"lens",[(8,55)],slot:cam.data.animation_data.action_slot)` to edit optics when that slot is uniquely bound.
 
 For example, moving the position edit between the lens and focus edits in the [camera walkthrough](#follow-a-running-job) can produce this error on the focus line.
 
@@ -108,7 +108,7 @@ ValueError: Cannot edit action "CameraAction": shared action with 2 real users (
 
 Here `CAMERA` identifies the camera data. The camera object uses a different slot in the same action. The count excludes Blender’s fake user, which keeps an action saved even when nothing uses it. If the action has a single user, check the specific reason reported for the layer count, strip count, missing slot or NLA tweak mode.
 
-These helpers support a single-user active action with one layer, one strip and an active slot outside tweak mode. Editing a shared data-block still affects its users. Inspect data users first. As with native Python, errors can leave earlier operations in memory.
+The action must have one layer, one strip and an active slot outside tweak mode. For explicit edits the slot must have exactly one owner and that owner must reference the action only once. Editing a shared data-block still affects its users. Inspect data users first. As with native Python, errors can leave earlier operations in memory.
 
 ## Editing a shared material
 
@@ -126,6 +126,14 @@ link(noise,"Fac",shader,"Roughness")
 `uniqueMaterial` copies the material into an object-linked slot, preserving the shared mesh. Use `replaceMaterial` to put a different material in that slot. `assign` appends a slot to the underlying data, which can affect every object using it. Nested node groups and images can remain shared. Existing connections are protected. Choose a specific node through native Python for ambiguous graphs. For per-ray visibility use native properties such as `o.visible_camera = False`.
 
 ## Rendering
+
+| Starting point | Use | What happens on a second run |
+| --- | --- | --- |
+| Saved `.blend` | [`asdblend render`](production.md#resume-a-frame-sequence) | Add `--resume` to verify existing frames and render missing ones. |
+| Scene being built in a script | [`renderBatch`](production.md#resume-from-a-script) | Pass `resume:True` with the same revision and settings. Change the revision and output directory after editing the scene. |
+| Single PNG or short sequence without a manifest | `render` helper below | Supply fresh paths or select only missing frames. |
+
+The two batch interfaces restore temporary render settings and can resume interrupted jobs. The `render` helper leaves its render settings on the scene.
 
 Check `./dist/cli.js doctor --devices --json` before requesting a GPU. Look for the target type in `devices`. The `backends` list reports compiled support. Device selection applies to the current Blender session.
 

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,6 +9,22 @@ import {
   session,
   type Options,
 } from "./session.js";
+
+type Inputs = Record<string, string | null>;
+
+function fingerprint(path: string) {
+  try {
+    return createHash("sha256").update(readFileSync(path)).digest("hex");
+  } catch (error) {
+    if (
+      ["ENOENT", "ENOTDIR"].includes(
+        (error as NodeJS.ErrnoException).code ?? "",
+      )
+    )
+      return null;
+    throw error;
+  }
+}
 
 // Poll the file's contents so editor rename-on-save and timestamp granularity
 // don't matter. At most one request is in flight. Coalesce edits while busy.
@@ -45,15 +61,19 @@ export async function watch(file: string, options: Options, blender: string) {
     if (typeof pid !== "number" || !pid) throw Error("No worker PID");
     active = true;
     let previous: string | undefined,
+      imports: Inputs = {},
       pending: string | undefined,
       missing = false;
     while (!stopping) {
       await delay(120);
       if (stopping) break;
       process.kill(pid, 0);
-      let source: string;
+      let source: string, inputs: Inputs;
       try {
         source = readFileSync(path, "utf8");
+        inputs = Object.fromEntries(
+          Object.keys(imports).map((file) => [file, fingerprint(file)]),
+        );
         missing = false;
       } catch (error) {
         if (!missing) report(error);
@@ -61,12 +81,13 @@ export async function watch(file: string, options: Options, blender: string) {
         pending = undefined;
         continue;
       }
-      if (source !== pending) {
-        pending = source;
+      const snapshot = JSON.stringify([source, inputs]);
+      if (snapshot !== pending) {
+        pending = snapshot;
         continue;
       }
-      if (source === previous) continue;
-      previous = source;
+      if (snapshot === previous) continue;
+      previous = snapshot;
       revision++;
       const edit: Options = { ...settings, atomic: true };
       if (options.preview && revision > 1)
@@ -82,15 +103,25 @@ export async function watch(file: string, options: Options, blender: string) {
         report(error);
         continue;
       }
+      const changedImports = Object.fromEntries(
+        Object.entries(inputs).filter(
+          ([file, digest]) => imports[file] !== digest,
+        ),
+      );
       const reply = await request("exec", edit, blender, {
         ...compiled,
         ...token,
         revision,
+        changedImports,
       });
       if (reply.superseded) {
         active = false;
         throw Error(reply.error);
       }
+      // Compare the next poll with the bytes Blender actually compiled.
+      // Saves made while the worker was busy must trigger another revision.
+      imports = reply.imports ?? inputs;
+      previous = JSON.stringify([source, imports]);
       display(reply, !!options.json, report);
     }
   } finally {

@@ -14,7 +14,7 @@ The CLI loads inspection.py and review.py through worker.py for both one-shot re
 
 Profiles, paths and surfaces are callables, sections are XY sequences, and authored meshes, materials, armatures and Actions use native Blender types. No new grammar, object bridge or compiler dispatch is needed. The agent can prototype an operation in a Python block or locally imported module before extracting a reusable helper. Scene-specific proportions, attachment points and gait math live in the example. Intent search in src/api.ts ranks runtime signatures, descriptions and a small local keyword index.
 
-Standalone scripts embed all helpers so imports, closures and dynamic lookups work without a module loader. This increases the generated size for even a short mixed script. The 0.4 additions preserve public input bindings already supplied by hosts calling Python `exec`. As with any Python module, assigning a helper name in a script can shadow it. Use unique variable names. Live workers keep helper globals separate from each fresh edit namespace. Pure Python and `--no-lib` builds skip injection.
+Standalone scripts embed all helpers so imports, closures and dynamic lookups work without a module loader. This increases the generated size for even a short mixed script. The runtime preserves public input bindings already supplied by hosts calling Python `exec`. It registers the documented helpers as an in-process `asdblend` module with dedicated globals. Sibling modules can keep calling `ab.grid` after a local script shadows `mesh`. As with any Python module, assigning a helper name in a script can shadow it. Use unique variable names. Live workers keep helper globals separate from each fresh edit namespace. Pure Python and `--no-lib` builds skip injection.
 
 ## Optional live worker
 
@@ -24,7 +24,7 @@ Live compilation uses the ordinary parser, syntax check and line map. The client
 
 ### Animation and camera isolation
 
-Blender reevaluates animated properties when it returns to a frame. A round trip with `frame_set()` can therefore discard an unkeyed value. For explicit `--frame` requests, `worker.py` saves a disposable copy and passes the request, checkpoint paths and last change summary to a one-shot worker. The live worker waits for its reply. Queries without that flag stay in the live process.
+Blender reevaluates animated properties when it returns to a frame. A round trip with `frame_set()` can therefore discard an unkeyed value. For explicit scene, frame, frame-list or scene-settings requests, `worker.py` saves a disposable copy and passes the request, checkpoint paths and last change summary to a one-shot worker. The live worker waits for its reply. This isolation also applies to previews attached to exec or watch. A plain current-pose query stays in the live process.
 
 Rollback opens a working copy beside the checkpoint so relative asset paths keep the same base directory. Blender refuses to append from the file it currently has open. Keeping the checkpoint separate lets `compare --before` append its scene even immediately after rollback.
 
@@ -37,3 +37,9 @@ The compiler lowers top-level components to zero-argument Python builders, check
 ### Watch ownership
 
 The foreground watcher in src/watch.ts serializes stable content changes through the ordinary exec path. The worker saves a private starting scene and issues exclusive editing access to one watch token. Another watch, a manual edit or rollback discards the token and its snapshot. The worker signals supersession explicitly so script output cannot be mistaken for a lost session. A stale token cannot replace the scene or stop the worker. Plain rebuilds and removals of previous component names restore a working copy inside the atomic edit boundary. On failure the pre-edit recovery copy still contains the last successful revision.
+
+The worker scopes a source loader to the trusted project tree. It reads fresh source bytes and reports fingerprints from the code actually compiled, including failed imports. The worker retains earlier dependencies through failed or partial builds and replaces them after a complete rebuild. The watcher polls that returned set and sends only changed fingerprints. Local sources are evicted around watch revisions and explicit `exec --reload` calls. If a different project cached a Python module with the same name, the worker sets its module tree aside and restores it after the edit, including on failure. Component plans refresh selected builders for dependency discovery and changes.
+
+### Delivery
+
+Scene-settings reviews and `renderBatch` use one temporary-settings renderer. Batch jobs stage each frame in its output filesystem and publish it with an exclusive hard link. An immutable manifest and per-frame checksums guard resume. A separate hard link to each published frame lets repair distinguish in-place damage from a replacement at the same path. Rate changes compose Blender time remapping with the original scene mapping so Cycles can evaluate the shutter interval in the new timeline. See [sequence delivery](production.md#resume-a-frame-sequence).

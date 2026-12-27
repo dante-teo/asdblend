@@ -70,13 +70,24 @@ test("search by modeling intent and execute every new API example in Blender", (
     ["body skin weights clothing", "transferWeights"],
     ["CATMULL ROM", "spline"],
     ["camera framing", "fitCamera"],
+    ["native hair curves", "hairCurves"],
+    ["contact gap", "checkContact"],
+    ["resume interrupted rendering", "renderBatch"],
+    ["shared action slot", "keys"],
   ])
     assert.equal(json("api", "--search", q)[0].name, expected);
   const names =
-    "mix clamp remap smoothstep profile spline pathPoints tangentAt loftSurface normalAt offsetAt offsetSurface surfacePatch polygon ellipse roundedRect extrude bridge loftProfiles revolve sweep tube ribbon duplicate instances radialArray alongPath armature bone mirrorBones attach bind transferWeights pose ik clip track bakeTrack play blendClips colorRamp gradient fresnel toon outline rimLight".split(
+    "mix clamp remap smoothstep profile spline pathPoints tangentAt loftSurface normalAt offsetAt offsetSurface surfacePatch polygon ellipse roundedRect extrude bridge loftProfiles revolve sweep tube ribbon duplicate instances radialArray alongPath armature bone mirrorBones attach bind transferWeights pose ik clip track bakeTrack play blendClips colorRamp gradient fresnel toon outline rimLight grid keys clearKeys sampleTimeline checkTimeline checkContact checkFraming checkCamera hairCurves renderBatch".split(
       " ",
     );
   const api = json("api");
+  const publicHelpers = [
+    ...readFileSync("runtime.py", "utf8").matchAll(/^def ([A-Za-z]\w*)\(/gm),
+  ].map((m) => m[1]);
+  assert.deepEqual(
+    api.map((e) => e.name),
+    publicHelpers,
+  );
   const examples = names.map((name) => {
     const e = api.find((e) => e.name === name);
     assert.ok(e?.details && e.category && e.example, name);
@@ -98,6 +109,8 @@ test("all procedural guide and skill recipes run in fresh factory scenes", () =>
   for (const file of [
     "docs/procedural.md",
     "skills/asdblend/references/procedural.md",
+    "docs/production.md",
+    "skills/asdblend/references/production.md",
   ]) {
     const blocks = [
       ...readFileSync(file, "utf8").matchAll(/^```text\n(.*?)^```/gms),

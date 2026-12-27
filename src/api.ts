@@ -1,6 +1,19 @@
 // Keep signatures and examples in the runtime. These search terms connect
 // common modeling tasks to helper names even when the words differ.
 const intent: Record<string, string> = {
+  grid: "quad grid winding reverse topology seam normals wrap vertices",
+  mesh: "collection mesh geometry topology faces",
+  hairCurves:
+    "hair curves native strands batch point radius attribute tint groom",
+  keys: "keyframes shared action slot camera animation",
+  clearKeys: "remove keyframes shared action slot camera animation",
+  sampleTimeline: "animation fractional subframe scenes timeline samples",
+  checkTimeline: "animation verify timeline limits worst frame",
+  checkContact: "animation contact points gap pencil tip distance",
+  checkFraming: "animation margin headroom framed visibility screen edges",
+  checkCamera: "animation continuity jump cut camera speed lens focus",
+  renderBatch:
+    "resume rendering production cache frames repair interrupted sequence",
   sweep:
     "taper tapered hair locks strand braid path profile geometry variable thickness extrusion",
   profile: "interpolate width radius thickness taper silhouette control points",
@@ -67,7 +80,7 @@ export function api(
   );
   const entries = [];
   helpers: for (const match of source.matchAll(
-    /^def ((\w+)\([^\n]*\)):\n    """(.*?) \| (.*?)"""/gms,
+    /^def (([a-zA-Z]\w*)\([^\n]*\)):\n    """([^\n]*?) \| (.*?)"""/gms,
   )) {
     const [, signature, name, details, example] = match;
     const header = source.lastIndexOf(marker, match.index);

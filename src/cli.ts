@@ -13,8 +13,10 @@ import {
   rmSync,
   existsSync,
   lstatSync,
+  realpathSync,
+  statSync,
 } from "node:fs";
-import { resolve, dirname, join } from "node:path";
+import { resolve, dirname, join, relative, sep, isAbsolute } from "node:path";
 import { constants, tmpdir } from "node:os";
 const version = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -24,15 +26,20 @@ const help = `asdblend ${version}
 doctor [--blender path] [--devices] [--json]
 session start [base.blend] [--threads N] | status | checkpoint [name] | rollback [name] | save new.blend | stop
 exec source.asdb|- [--component name] [--explain] [--atomic] [--no-lib] [--start [--input base.blend]]
+  [--reload [--import-root DIR]] (refresh local Python modules with rollback on failure)
   [--preview new.png] [--object name --fields keys,origin] [--output new.blend] [--stop]
 watch source.asdb [--start [--input base.blend]] [--component name] [--explain] [--stop]
+  [--import-root DIR | --no-imports] (default: track local Python imports next to the entry)
   [--preview new.png --views names --size N|WxH] (atomic edits, numbered PNGs, Ctrl-C to end)
-inspect [file.blend] [--find glob] [--object name | --camera] [--frame N] [--fields a,b]
+inspect [file.blend] [--scene name] [--find glob] [--object name | --camera] [--frame N] [--fields a,b]
   [--changed] [--shared] [--at x,y] [--region x,y,w,h] [--dependents name] [--landmarks names] [--components]
 preview [file.blend] [--object name | --region x,y,w,h] [--padding 10%] [--views names] [--columns N]
 compare [file.blend] (--reference image | --before checkpoint) [--mode sheet|side|overlay|diff] [--opacity 0.5]
-  preview and compare accept --view camera --frame N --size N|WxH --samples N --output new.png
+  preview and compare accept --view camera --frame N --size N|WxH|native --samples N --output new.png
+  [--scene name | --scenes a,b] [--frames 1,1.5,3:6] [--sizes WxH,WxH] [--scene-settings]
   Omit file.blend to use a local session. Add --session name or --json to session commands.
+render file.blend --output DIR --frames 1:60 [--scene name] [--view camera] [--fps N]
+  [--size N|WxH|native] [--samples N] [--depth 8|16] [--revision key] [--resume [--repair]]
 api [name] [--search text] [--category name] [--examples] [--json]
 check source.asdb
 compile source.asdb [-o file.py] (default stdout)
@@ -172,7 +179,16 @@ async function main() {
       landmarks: str,
       view: str,
       views: str,
+      scene: str,
+      scenes: str,
+      "scene-settings": bool,
+      sizes: str,
       size: str,
+      fps: str,
+      depth: str,
+      resume: bool,
+      repair: bool,
+      revision: str,
       samples: str,
       columns: str,
       region: str,
@@ -185,6 +201,7 @@ async function main() {
       camera: bool,
       object: str,
       frame: str,
+      frames: str,
       find: str,
       examples: bool,
       search: str,
@@ -192,6 +209,9 @@ async function main() {
       version: bool,
       json: bool,
       "no-lib": bool,
+      "no-imports": bool,
+      "import-root": str,
+      reload: bool,
       blender: str,
       threads: str,
       stream: bool,
@@ -242,11 +262,48 @@ async function main() {
     }
     return session(file, v, blender, { arg });
   }
-  if (v.size !== undefined && !/^[1-9]\d*(x[1-9]\d*)?$/.test(v.size))
-    throw Error("Expected size N or WxH");
+  const size = /^(?:native|[1-9]\d*(x[1-9]\d*)?)$/;
+  if (
+    (v.size && !size.test(v.size)) ||
+    v.sizes?.split(",").some((s) => !size.test(s))
+  )
+    throw Error("Expected size N or WxH or native");
+  if (v.frame && !/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(v.frame))
+    throw Error("Expected a frame number");
+  if (cmd === "render") {
+    allowed(
+      v,
+      "output",
+      "frames",
+      "scene",
+      "view",
+      "size",
+      "samples",
+      "fps",
+      "depth",
+      "revision",
+      "resume",
+      "repair",
+      "blender",
+    );
+    if (!file || extra.length || !v.frames || !v.output) throw Error(help);
+    if (v.repair && !v.resume) throw Error("--repair requires --resume");
+    positive(v.samples);
+    positive(v.fps);
+    if (v.depth && !["8", "16"].includes(v.depth))
+      throw Error("Expected --depth 8 or 16");
+    v.output = resolve(v.output);
+    return printReport(blender, project(file), cmd, v);
+  }
   const views = [
     "view",
     "views",
+    "scene",
+    "scenes",
+    "scene-settings",
+    "sizes",
+    "frame",
+    "frames",
     "region",
     "padding",
     "samples",
@@ -255,7 +312,14 @@ async function main() {
   ];
   const comparison = ["reference", "before", "mode", "opacity"];
   function review(compare: boolean) {
-    if ((v.view && v.views) || (v.object && v.region) || (v.output && v.o))
+    if (
+      (v.view && v.views) ||
+      (v.object && v.region) ||
+      (v.output && v.o) ||
+      (v.scene && v.scenes) ||
+      (v.size && v.sizes) ||
+      (v.frame && v.frames)
+    )
       throw Error(help);
     positive(v.samples);
     positive(v.columns);
@@ -284,7 +348,13 @@ async function main() {
       )
         throw Error("Choose --reference IMAGE or a live --before CHECKPOINT");
       if (v.reference) {
-        if (!existsSync(v.reference)) throw Error("Missing reference image");
+        if (
+          !/\{(scene|camera|frame|index)(?::0[1-9][0-9]?d)?\}/.test(
+            v.reference,
+          ) &&
+          !existsSync(v.reference)
+        )
+          throw Error("Missing reference image");
         v.reference = resolve(v.reference);
       }
     }
@@ -299,7 +369,8 @@ async function main() {
       "no-lib",
       "start",
       "stop",
-      ...(cmd === "exec" ? ["output"] : []),
+      "import-root",
+      ...(cmd === "exec" ? ["output", "reload"] : ["no-imports"]),
       "preview",
       "fields",
       "object",
@@ -319,10 +390,27 @@ async function main() {
       !((cmd === "exec" && file === "-") || file?.endsWith(".asdb"))
     )
       throw Error(help);
+    if (v["import-root"]) {
+      if (v["no-imports"]) throw Error("Choose --import-root or --no-imports");
+      const root = realpathSync(v["import-root"]);
+      const child = relative(root, realpathSync(file === "-" ? "." : file));
+      if (
+        root === dirname(root) ||
+        !statSync(root).isDirectory() ||
+        isAbsolute(child) ||
+        child.split(sep)[0] === ".."
+      )
+        throw Error(
+          "Expected a project import root containing the source file",
+        );
+      v["import-root"] = root;
+      if (cmd === "exec") v.reload = true;
+    }
     if (cmd === "watch") {
       if (v.stop && !v.start) throw Error("watch --stop requires --start");
       return watch(file, v, blender);
     }
+    if (v.reload) v.atomic = true;
     const source = readFileSync(file === "-" ? 0 : file, "utf8");
     return session(cmd, v, blender, compileEdit(file, source, v));
   }
@@ -335,9 +423,15 @@ async function main() {
       allowed(v, "devices", "blender");
       if (file) throw Error(help);
     } else {
-      if (v.frame !== undefined && !/^-?\d+$/.test(v.frame))
-        throw Error("Expected integer frame");
-      const common = ["session", "blender", "frame", "object", "view", "size"];
+      const common = [
+        "session",
+        "blender",
+        "frame",
+        "object",
+        "view",
+        "size",
+        "scene",
+      ];
       if (cmd === "inspect") {
         allowed(
           v,
