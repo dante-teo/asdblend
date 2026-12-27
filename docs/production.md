@@ -1,6 +1,6 @@
 # Multi-scene animation and delivery
 
-The [compass example](../examples/workshop.asdb) uses one set of objects in two linked scenes. Its [Python module](../examples/dial.py) builds the dial. This guide uses the development checkout. Run `pnpm install` and `pnpm build` and use `./dist/cli.js` wherever you see `asdblend` below. Install Blender separately. Work with trusted code and fresh output paths.
+The [compass example](../examples/workshop.asdb) uses one set of objects in two linked scenes. Its [Python module](../examples/dial.py) builds the dial. Use asdblend 0.5.0 or later. From a checkout, run `pnpm install` and `pnpm build` and substitute `./dist/cli.js` for `asdblend`. With Homebrew, start in a fresh working directory and copy the examples with `cp -R "$(brew --prefix dante-teo/tap/asdblend)/libexec/examples" ./examples`. Install Blender separately. Work with trusted code and fresh output paths.
 
 ![Three compass positions in the Tall and Wide scenes](workshop.png)
 

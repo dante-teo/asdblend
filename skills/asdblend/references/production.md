@@ -1,6 +1,6 @@
 # Animation projects
 
-Check `asdblend --help` for `--scene-settings` and `asdblend api hairCurves` first. These additions require a newer checkout than the 0.4.0 tag. From a checkout run `pnpm build` and substitute `./dist/cli.js` for `asdblend`. The working example is `examples/workshop.asdb` with `examples/dial.py`.
+Check `asdblend --help` for `--scene-settings` and `asdblend api hairCurves` first. These features require 0.5.0 or later. From a checkout run `pnpm build` and substitute `./dist/cli.js` for `asdblend`. The working example is `examples/workshop.asdb` with `examples/dial.py`.
 
 ## Edit and verify
 

@@ -13,7 +13,7 @@ assign(head,procedural(#c87c64,#edaa89,scale:90,bump:.2mm))
 
 ![The compass at three times, in portrait and landscape](docs/workshop.png)
 
-The [compass project](examples/workshop.asdb) imports a [Python module](examples/dial.py) that builds the case, needle and hair-curve tassel. Its build checks the pointer against the dial, measures the bezel margin and tests both camera paths at half-frames. Use this checkout for these additions. They are newer than the tagged 0.4.0 release.
+The [compass project](examples/workshop.asdb) imports a [Python module](examples/dial.py) that builds the case, needle and hair-curve tassel. Its build checks the pointer against the dial, measures the bezel margin and tests both camera paths at half-frames. The compass example requires asdblend 0.5.0 or later.
 
 ```sh
 pnpm install
@@ -80,7 +80,7 @@ asdblend --version
 asdblend doctor
 ```
 
-Check the installed version. Basic sessions require 0.3.0 or later. Watch mode and the courier require 0.4.0. Use the checkout commands above if the tap still ships an older build. Homebrew supplies Node and Python. Install Blender separately for execution. If Blender is outside your PATH, set `BLENDER` to its executable. On macOS the standard app path is `/Applications/Blender.app/Contents/MacOS/Blender`.
+Check the installed version. Basic sessions require 0.3.0 or later. Watch mode and the courier require 0.4.0. Import tracking, multi-scene review and resumable rendering require 0.5.0. Use the checkout commands above if the tap still ships an older build. Homebrew supplies Node and Python. Install Blender separately for execution. If Blender is outside your PATH, set `BLENDER` to its executable. On macOS the standard app path is `/Applications/Blender.app/Contents/MacOS/Blender`.
 
 ```sh
 brew update
