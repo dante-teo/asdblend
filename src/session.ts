@@ -123,12 +123,13 @@ export function printReport(
   file: string | undefined,
   command: string,
   options: Options,
+  payload: object = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "asdblend-report-"));
   try {
     const request = join(dir, "request.json"),
       output = join(dir, "result.json");
-    writeFileSync(request, JSON.stringify({ command, options }));
+    writeFileSync(request, JSON.stringify({ command, options, ...payload }));
     const r = spawnSync(
       blender,
       workerArgs(file, 1, "report", request, output),

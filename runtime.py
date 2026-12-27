@@ -33,10 +33,21 @@ def rgb(hexcode):
     return tuple(map(convert, (1, 3, 5))) + (1.,)
 
 
+def _asset_path(path):
+    # An SVG import leaves only native curves. Record its source, as well
+    # as images, fonts and sounds, while a portable project is being built.
+    import sys
+    path = _os.path.abspath(path)
+    record = getattr(sys.modules.get('asdblend'),'_record_input',None)
+    if record:
+        record(path)
+    return path
+
+
 # Category: scene
 def load(path):
     """Replace project from disk. Returns None. Reacquire all IDs. | load("base.blend")"""
-    _b.ops.wm.open_mainfile(filepath=_os.path.abspath(path))
+    _b.ops.wm.open_mainfile(filepath=_asset_path(path))
 
 
 def save(path):
@@ -171,13 +182,13 @@ def curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None,
 # Category: material
 def tex(path, space):
     """Load separate image with srgb or linear (Non-Color) interpretation. Return Image. | t=tex("base.png",srgb)"""
-    image = _b.data.images.load(_os.path.abspath(path), check_existing=False)
+    image = _b.data.images.load(_asset_path(path), check_existing=False)
     image.colorspace_settings.name = space
     return image
 
 
-def material(base=(.8,.8,.8,1), rough=.5, sss=0, ior=1.5, normal=None, disp=None, scale=1, metallic=0, coat=0):
-    """New Principled Material. Linear RGBA base, scalar roughness, subsurface weight, IOR. Images accepted for base/rough, tangent normal and height disp (scale in BU, midpoint .5). | m=material(base:#884422)"""
+def material(base=(.8,.8,.8,1), rough=.5, sss=0, ior=1.5, normal=None, disp=None, scale=1, metallic=0, coat=0, transmission=0, anisotropy=0, alpha=1):
+    """New Principled Material. Linear RGBA base, scalar roughness, subsurface weight, IOR, transmission, anisotropy and separate opacity. Images accepted for base/rough, tangent normal and height disp (scale in BU, midpoint .5). | m=material(base:#884422)"""
     mat = _b.data.materials.new('Surface')
     if not mat.node_tree:
         mat.use_nodes = True
@@ -187,11 +198,7 @@ def material(base=(.8,.8,.8,1), rough=.5, sss=0, ior=1.5, normal=None, disp=None
         node = nodes.new('ShaderNodeTexImage')
         node.image = image
         return node.outputs[0]
-    for name,value in [('Base Color',base),('Roughness',rough),('Subsurface Weight',sss),('IOR',ior),('Metallic',metallic),('Coat Weight',coat)]:
-        if isinstance(value, _b.types.Image):
-            links.new(image_socket(value),shader.inputs[name])
-        else:
-            shader.inputs[name].default_value = value
+    _surface_inputs(shader,base,rough,sss,ior,metallic,coat,transmission,anisotropy,alpha)
     if normal is not None:
         n = nodes.new('ShaderNodeNormalMap')
         links.new(image_socket(normal), n.inputs['Color'])
@@ -393,7 +400,8 @@ def _render_inputs():
     from pathlib import Path
     # Hash each referenced file once, including linked libraries. Other
     # dependencies (drivers, sequences, simulation caches) need a revision.
-    paths = set(_b.utils.blend_paths(absolute=True,packed=False))
+    packed = _packed_strip_paths()
+    paths = {p for p in _b.utils.blend_paths(absolute=True,packed=False) if _os.path.normpath(p) not in packed}
     if _b.data.filepath:
         paths.add(_b.data.filepath)
     return {str(path):_sha256(path) if path.is_file() else None
@@ -412,8 +420,14 @@ def _png_ok(path,size,depth):
                 stream.read()==b'\0\0\0\0IEND\xaeB`\x82')
 
 
+def _batch_receipts(root,data):
+    import hashlib
+    digest = hashlib.sha256(data).hexdigest()
+    return digest,root/('.frames-'+digest[:20])
+
+
 def _batch_directory(root,config,resume):
-    import json, hashlib, tempfile
+    import json, tempfile
     data = json.dumps(config,sort_keys=True,allow_nan=False,indent=2).encode()
     manifest = root/'asdblend.json'
     if root.is_symlink():
@@ -434,7 +448,7 @@ def _batch_directory(root,config,resume):
             with open(staged,'xb') as handle:
                 handle.write(data)
             _os.link(staged,manifest)
-    receipts = root/('.frames-'+hashlib.sha256(data).hexdigest()[:20])
+    _,receipts = _batch_receipts(root,data)
     if receipts.is_symlink():
         raise ValueError('Unsafe frame cache directory')
     receipts.mkdir(exist_ok=True)
@@ -443,6 +457,13 @@ def _batch_directory(root,config,resume):
 
 def _receipt(path):
     return not path.is_symlink() and path.is_file() and path.stat().st_size==0
+
+
+def _check_frame(path,receipts,size,depth,name=None):
+    # A staged movie frame can have a different name from its batch receipt.
+    digest = _sha256(path)
+    proof = receipts/((name or path.name)+'.'+digest)
+    return digest,_receipt(proof) and _png_ok(path,size,depth)
 
 
 def _batch_plan(root,receipts,schedule,size,depth,repair):
@@ -454,8 +475,8 @@ def _batch_plan(root,receipts,schedule,size,depth,repair):
         if _os.path.lexists(path):
             if path.is_symlink() or not path.is_file():
                 raise FileExistsError(f'Unsafe frame destination: {path}')
-            digest = _sha256(path)
-            if _receipt(receipts/(path.name+'.'+digest)) and _png_ok(path,size,depth):
+            digest,verified = _check_frame(path,receipts,size,depth)
+            if verified:
                 skipped.append(number)
                 continue
             # A checksum proves content, not ownership of a replacement at
@@ -511,14 +532,19 @@ def _publish_frame(staged,path,receipts,size,depth,damaged):
     return backup
 
 
+def _source_frames(frames,start,source_fps,fps):
+    step = source_fps/fps if fps is not None else 1
+    return step,(start+(n-start)*step for n in frames)
+
+
 def _batch_timing(scene,frames,fps):
     from fractions import Fraction
     render = scene.render
     start = scene.frame_start
     rate = render.fps/render.fps_base
     base = render.frame_map_old/render.frame_map_new
-    step = rate/fps if fps is not None else 1
-    source = _times([start+(n-start)*step for n in frames])
+    step,times = _source_frames(frames,start,rate,fps)
+    source = _times(times)
     # Sampling poses at subframes alone doesn't reproduce Cycles motion
     # blur at the new rate. Use Blender time remapping for the full shutter
     # interval, keeping the first output number aligned to the scene start.
@@ -550,8 +576,27 @@ def _batch_config(s,camera,size,samples,depth,fps,revision,remap):
                   device=s.cycles.device,view=s.view_settings.view_transform)
 
 
-def renderBatch(out, frames, revision, scene=None, camera=None, size=None, samples=None, depth=16, fps=None, resume=False, repair=False, progress=None):
-    """Render numbered PNGs in a dedicated directory with scene settings. Supply a revision string for in-memory edits and untracked assets. Size is (width,height) or native. Optional fps remaps time from scene start including the shutter interval. Resume verified files. Repair backs up files damaged in place and rejects replacements. Return frame lists. | py { import bpy }
+def _sample_overrides(scene,overrides):
+    if overrides is None:
+        return {}
+    if not isinstance(overrides,dict):
+        raise ValueError('Expected sample overrides by output frame')
+    result = {}
+    for n,value in overrides.items():
+        if type(n)!=int:
+            raise ValueError('Expected integer override frames')
+        _times([n])
+        if isinstance(value,dict) and set(value)=={'samples'}:
+            value = value['samples']
+        _count(value,1)
+        if scene.render.engine!='CYCLES' or value>scene.cycles.bl_rna.properties['samples'].hard_max:
+            raise ValueError('Need valid Cycles samples for overrides')
+        result[n] = value
+    return result
+
+
+def renderBatch(out, frames, revision, scene=None, camera=None, size=None, samples=None, depth=16, fps=None, resume=False, repair=False, progress=None, overrides=None):
+    """Render numbered PNGs in a dedicated directory with scene settings. Supply a revision string for in-memory edits and untracked assets. Size is (width,height) or native. Optional fps remaps time from scene start including the shutter interval. Set overrides to a mapping of output numbers to Cycles sample counts. Resume verified files. Repair backs up files damaged in place and rejects replacements. Return frame lists. | py { import bpy }
 bpy.context.scene.render.engine=cycles
 job=renderBatch("proofs",[1,2],"draft",size:(32,18),samples:1)"""
     from pathlib import Path
@@ -588,6 +633,9 @@ job=renderBatch("proofs",[1,2],"draft",size:(32,18),samples:1)"""
         times,indices,remap = _batch_timing(s,frames,fps)
         size = (width,height)
         config = _batch_config(s,camera,size,samples,depth,fps,revision,remap)
+        per_frame = _sample_overrides(s,overrides)
+        if per_frame:
+            config['sampleOverrides'] = {str(f):v for f,v in per_frame.items()}
         receipts = _batch_directory(root,config,resume)
         todo,skipped = _batch_plan(root,receipts,zip(frames,times,indices),size,depth,repair)
         result = dict(output=str(root),rendered=[],skipped=skipped,backups=[],paused=False)
@@ -609,7 +657,7 @@ job=renderBatch("proofs",[1,2],"draft",size:(32,18),samples:1)"""
                         raise ValueError(f'No active camera at {time}')
                     if progress:
                         progress(number,time,str(path))
-                    _render_still(s,cam,(width,height),(0,0,width,height),staged,samples,depth=depth)
+                    _render_still(s,cam,(width,height),(0,0,width,height),staged,per_frame.get(number,samples),depth=depth)
                 backup = _publish_frame(staged,path,receipts,size,depth,damaged)
                 if backup:
                     result['backups'].append(str(backup))
@@ -1172,6 +1220,679 @@ def checkCamera(frames, scenes=None, maxMove=None, maxTurn=None, maxLens=None, m
     return dict(passed=not cuts and not exceeded,samples=len(rows),cuts=cuts,peaks=peaks,exceeded=exceeded)
 
 
+# Category: animation
+def _marker(scene,name):
+    if not isinstance(name,str) or not name.strip() or '\0' in name or len(name.encode())>63:
+        raise ValueError('Expected a nonblank marker name of at most 63 bytes')
+    matches = [m for m in scene.timeline_markers if m.name==name]
+    if len(matches)>1 or matches and matches[0].camera:
+        raise ValueError('Ambiguous or camera-bound marker: '+name)
+    return matches[0] if matches else None
+
+
+def beat(name, frame=None, scene=None):
+    """Set or read a unique ordinary timeline marker in a scene. Return its integer frame for relative timing. Refuse camera markers. | end=beat("Landing",24)
+keys(lookup("Cube"),"location.z",[(end-6,1),(end,0)])"""
+    s, = _scene_list(scene)
+    marker = _marker(s,name)
+    if frame is None:
+        if marker is None:
+            raise KeyError(name)
+        return marker.frame
+    if type(_times([frame])[0])!=int:
+        raise ValueError('Expected an integer marker frame')
+    if marker is None:
+        marker = s.timeline_markers.new(name,frame=frame)
+    else:
+        marker.frame = frame
+    return marker.frame
+
+
+def _ordered(frames):
+    times = _times(frames)
+    if any(_frame32(b)-_frame32(a)<=.01 for a,b in zip(times,times[1:])):
+        raise ValueError('Expected increasing times separated by more than .01 frame')
+    return times
+
+
+def _easing(ease,count):
+    if isinstance(ease,str):
+        ease = [ease]*count
+    modes = []
+    for spec in ease:
+        mode,sep,direction = spec.upper().partition(':')
+        if mode=='SMOOTH':
+            mode = 'BEZIER'
+        native = _b.types.Keyframe.bl_rna.properties
+        if (mode not in native['interpolation'].enum_items.keys() or
+            sep and (mode in ('BEZIER','CONSTANT','LINEAR') or direction not in ('IN','OUT','IN_OUT'))):
+            raise ValueError('Unknown Blender easing '+spec)
+        modes.append((mode,'EASE_'+direction if sep else 'AUTO'))
+    if len(modes)!=count:
+        raise ValueError('Expected one easing per segment')
+    return modes
+
+
+def _repeat_ease(ease,count):
+    # Freeze one-shot iterators before preflight or writing any of the tracks.
+    specs = ease if isinstance(ease,str) else tuple(ease)
+    _easing(specs,count)
+    return specs
+
+
+def animate(owner, path, values, ease='BEZIER', slot=None):
+    """Insert ordered (frame,value) pairs using Blender easing names, optionally with :IN, :OUT or :IN_OUT. Accept one name or a list per segment. Preserve unrelated keys and a preexisting final key's outgoing easing. Return owner. | animate(lookup("Cube"),"location.z",[(1,2),(12,0),(20,1)],ease:["CUBIC:IN","BACK:OUT"])"""
+    values = list(values)
+    times = _ordered(f for f,v in values)
+    if len(times)<2:
+        raise ValueError('Expected at least two keys')
+    modes = _easing(ease,len(times)-1)
+    keys(owner,path,values,slot=slot)
+    prop,index = _property(owner,path)
+    for curve in _channels(owner):
+        if _matches_channel(curve,prop,index):
+            for t,(mode,direction) in zip(times,modes):
+                k = _inserted_key(curve.keyframe_points,_frame32(t))
+                if k is None:
+                    raise ValueError('Missing key on '+path)
+                k.interpolation = mode
+                k.easing = direction
+            curve.update()
+    return owner
+
+
+def stagger(owners, path, values, delay=1, ease='BEZIER', variation=0, seed=0):
+    """Repeat an animation on distinct IDs with a frame delay and seeded fractional amplitude variation around the first value. Return start times. | starts=stagger([sphere(),sphere()],"scale.z",[(1,1),(9,2)],delay:3,variation:.1)"""
+    from random import Random
+    owners,values = list(owners),list(values)
+    if not owners or len(set(owners))!=len(owners) or not 0<=variation<=1:
+        raise ValueError('Need distinct owners and variation in [0,1]')
+    rng = Random(seed)
+    rows = []
+    for i,owner in enumerate(owners):
+        _editable(owner,None)
+        factor = 1+rng.uniform(-variation,variation)
+        rows.append([(f+i*delay,mix(values[0][1],v,factor) if variation else v) for f,v in values])
+        _ordered(f for f,v in rows[-1])
+    ease = _repeat_ease(ease,len(values)-1)
+    for owner,row in zip(owners,rows):
+        animate(owner,path,row,ease)
+    return [row[0][0] for row in rows]
+
+
+def settle(start, end, value, amplitude, cycles=2, damping=5, step=1):
+    """Return (frame,value) pairs for a damped sine about a scalar, starting and landing exactly at value. Use integer times, positive integer cycles and linear interpolation. | animate(lookup("Cube"),"location.z",settle(1,25,0,.2),ease:"LINEAR")"""
+    _count(cycles,1)
+    _count(step,1)
+    if (type(start)!=int or type(end)!=int or end-start<4*cycles*step
+        or damping<0 or not all(map(_math.isfinite,(value,amplitude,damping)))):
+        raise ValueError('Need finite values, nonnegative damping and at least four intervals per cycle')
+    _ordered([start,end])
+    result = []
+    for f in range(start,end,step):
+        t = (f-start)/(end-start)
+        result.append((f,value+amplitude*_math.exp(-damping*t)*_math.sin(_math.tau*cycles*t)))
+    return result+[(end,value)]
+
+
+def _group_slot(owner,owners):
+    # Blender can bind object and camera-data animation to the same Action.
+    # Only opt in when every user belongs to this edit and has its own slot.
+    ad = owner.animation_data
+    if ad and ad.action and ad.action.users-int(ad.action.use_fake_user)>1:
+        users = [u for slot in ad.action.slots for u in slot.users()]
+        if (len(users)==ad.action.users-int(ad.action.use_fake_user) and set(users)<=set(owners)
+            and all(u.animation_data and u.animation_data.action==ad.action for u in users)):
+            _editable(owner,ad.action_slot)
+            return ad.action_slot
+    _editable(owner,None)
+
+
+def retime(owners, start, end, offset=0, scale=1, markers=(), scene=None):
+    """Move keys in [start,end] by offset frames and scale time around start. Supply IDs or (ID,path) pairs, optionally named ordinary markers in one scene. Refuse collisions, reordered keys and actions shared outside the group. Return moved key and marker counts. | o=lookup("Cube")
+animate(o,"location.z",[(1,0),(9,1)])
+result=retime([o],1,9,offset:2,scale:1.5)"""
+    s, = _scene_list(scene)
+    if scale<=0 or start>end or not all(map(_math.isfinite,(scale,offset,start,end))):
+        raise ValueError('Expected finite ordered range and positive scale')
+    def at(t):
+        return start+offset+(t-start)*scale
+    changes,selected = [],set()
+    owners = list(owners)
+    group = [row[0] if isinstance(row,(list,tuple)) else row for row in owners]
+    for item in owners:
+        if isinstance(item,(list,tuple)):
+            owner,path = item
+            prop,index = _property(owner,path)
+        else:
+            owner,prop = item,None
+        _group_slot(owner,group)
+        for c in _channels(owner):
+            if c in selected or prop is not None and not _matches_channel(c,prop,index):
+                continue
+            selected.add(c)
+            if c.lock or c.sampled_points:
+                raise ValueError('Cannot retime locked or sampled channels')
+            times = [k.co.x for k in c.keyframe_points]
+            targets = [at(t) if start<=t<=end else t for t in times]
+            if times:
+                _ordered(targets)
+            changes.append((c,[(i,at(k.handle_left.x),targets[i],at(k.handle_right.x))
+                               for i,k in enumerate(c.keyframe_points) if start<=times[i]<=end]))
+    beats = {}
+    for name in markers:
+        m = _marker(s,name)
+        if m is None or not start<=m.frame<=end:
+            raise ValueError('Expected marker in retime range: '+name)
+        f = _times([at(m.frame)])[0]
+        if int(f)!=f:
+            raise ValueError('Retime must leave markers at integer frames')
+        beats[m] = int(f)
+    for c,updates in changes:
+        for i,left,t,right in updates:
+            k = c.keyframe_points[i]
+            k.co.x,k.handle_left.x,k.handle_right.x = t,left,right
+        if updates:
+            c.update()
+    for m,f in beats.items():
+        m.frame = f
+    return dict(keys=sum(len(row) for c,row in changes),markers=len(beats))
+
+
+# Category: camera
+def _free_transform(obj):
+    if (obj.parent or obj.constraints or obj.rotation_mode in ('QUATERNION','AXIS_ANGLE')
+        or obj.delta_location.length or any(obj.delta_rotation_euler) or min(obj.scale)<=0
+        or not obj.is_editable or _b.context.scene.objects.get(obj.name)!=obj):
+        raise ValueError('Need a free, editable Euler object without delta transforms in the current scene')
+
+
+def _shot_camera(cam):
+    _free_transform(cam)
+    if cam.type!='CAMERA' or cam.data.type!='PERSP' or cam.data.users!=1 or not cam.data.is_editable:
+        raise ValueError('Expected a single-user perspective camera')
+    for owner in (cam,cam.data):
+        _group_slot(owner,(cam,cam.data))
+        if owner.animation_data and (owner.animation_data.drivers or owner.animation_data.nla_tracks):
+            raise ValueError('Use a camera without drivers or NLA tracks')
+
+
+def _aim_rotation(delta,previous):
+    forward = _direction(delta)
+    q = delta.to_track_quat('-Z','Y')
+    if previous is None:
+        return q
+    # Across the vertical pole the world-up solution changes by 180 degrees.
+    # Use the closest roll to the transported previous camera, including at the pole.
+    z,y = _Vector((0,0,-1)),_Vector((0,1,0))
+    transported = (previous @ z).rotation_difference(forward) @ previous
+    if abs(forward.z)>.999999:
+        return transported
+    if (transported @ y).dot(q @ y)<0:
+        return q @ _Quaternion(z,_math.pi)
+    return q
+
+
+def _check_track_edges(owner,path,times):
+    # clearKeys removes the closed interval. Blender may then reuse a key
+    # just outside it when inserting the first or last replacement.
+    start,end = _frame32(times[0]),_frame32(times[-1])
+    prop,index = _property(owner,path)
+    for curve in _channels(owner):
+        if not _matches_channel(curve,prop,index):
+            continue
+        for key in curve.keyframe_points:
+            t = key.co.x
+            if 0<start-t<=.01 or 0<t-end<=.01:
+                raise ValueError(f'{owner.name}.{path} key at {t:g} outside replacement range is too close to an endpoint')
+
+
+def _check_bake_edges(cam,times,focus):
+    _check_track_edges(cam,'rotation_euler',times)
+    if focus is not None:
+        _check_track_edges(cam.data,'dof.focus_distance',times)
+
+
+def _replace_track(owner,path,rows,interpolation='BEZIER',group=()):
+    slot = _group_slot(owner,group)
+    clearKeys(owner,path,rows[0][0],rows[-1][0],slot=slot)
+    if len(rows)==1:
+        keys(owner,path,rows,interpolation=interpolation,slot=slot)
+    else:
+        animate(owner,path,rows,ease=interpolation,slot=slot)
+
+
+def bakeCamera(cam, target, frames, focus='target'):
+    """Replace aim and manual DOF keys in an increasing sample range on a free Euler perspective camera. Target and focus accept objects, names, XYZ or (scene,frame) callbacks. Focus defaults to aim, None preserves DOF. Reject nearby keys outside the replacement interval. Return camera. | c=lookup("Camera")
+bakeCamera(c,lookup("Cube"),range(1,11))"""
+    _shot_camera(cam)
+    times = _ordered(frames)
+    _check_bake_edges(cam,times,focus)
+    return _bake_camera(cam,target,times,focus)
+
+
+def _bake_camera(cam,target,times,focus):
+    rotations,distances = [],[]
+    scene = _b.context.scene
+    prev = None
+    with _at_frames(scene):
+        for f in times:
+            _set_time(scene,f)
+            at = cam.matrix_world.translation
+            aim = _xyz(_point(_subject(target,scene,f)))
+            q = _aim_rotation(aim-at,prev)
+            e = q.to_euler(cam.rotation_mode,rotations[-1][1]) if prev else q.to_euler(cam.rotation_mode)
+            rotations.append((f,e))
+            prev = q
+            if focus is not None:
+                if isinstance(focus,str) and focus=='target':
+                    depth = (aim-at).length
+                else:
+                    depth = (_xyz(_point(_subject(focus,scene,f)))-at).dot(_direction(aim-at))
+                if depth<=0:
+                    raise ValueError(f'Focus must be in front of camera at frame {f}')
+                distances.append((f,depth))
+        _replace_track(cam,'rotation_euler',rotations,group=(cam,cam.data))
+        if distances:
+            cam.data.dof.focus_object = None
+            cam.data.dof.use_dof = True
+            _replace_track(cam.data,'dof.focus_distance',distances,group=(cam,cam.data))
+    return cam
+
+
+def cameraPath(cam, poses, focus='target', ease='BEZIER', step=1, constantSpeed=False, aim=None):
+    """Key (integer frame, world XYZ, aim XYZ or moving subject, lens mm) poses. Bake aim and focus every step including endpoints. Optional arc-length travel ignores interior position times. Reject nearby keys outside the replacement interval. Return the editable aim Empty, reusable for revisions. | c=camera((0,-4,1))
+goal=cameraPath(c,[(1,(0,-4,1),(0,0,0),45),(9,(1,-3,1),(0,0,1),50)])"""
+    _shot_camera(cam)
+    _count(step,1)
+    poses = list(poses)
+    if len(poses)<2:
+        raise ValueError('Expected at least two poses')
+    fs,positions,targets,lenses = zip(*poses,strict=True)
+    times = _ordered(fs)
+    ease = _repeat_ease(ease,len(times)-1)
+    if any(type(f)!=int for f in times):
+        raise ValueError('Use integer pose frames')
+    limits = cam.data.bl_rna.properties['lens']
+    if any(not limits.hard_min<=l<=limits.hard_max for l in lenses):
+        raise ValueError('Lens outside Blender range')
+    start,end = times[0],times[-1]
+    samples = sorted(set(range(start,end,step))|set(times))
+    positions = list(map(_xyz,positions))
+    movement = list(zip(times,positions))
+    if constantSpeed:
+        travel = spline(positions)
+        movement = [(f,travel((f-start)/(end-start))) for f in samples]
+    scene = _b.context.scene
+    if aim is not None:
+        _free_transform(aim)
+        _editable(aim,None)
+        if aim.type!='EMPTY':
+            raise ValueError('Expected a free aim Empty')
+        _check_track_edges(aim,'location',times)
+    _check_track_edges(cam,'location',times)
+    _check_track_edges(cam.data,'lens',times)
+    _check_bake_edges(cam,times,focus)
+    dynamic = any(isinstance(t,(str,_b.types.Object)) or callable(t) for t in targets)
+    if dynamic:
+        from bisect import bisect_right
+        def follow(s,f):
+            i = min(len(times)-2,bisect_right(times,f)-1)
+            a,b = (_xyz(_point(_subject(t,s,f))) for t in targets[i:i+2])
+            return a.lerp(b,smoothstep(times[i],times[i+1],f))
+        goals = [(r['frame'],r['value']) for r in sampleTimeline(samples,follow)]
+    else:
+        goals = list(zip(times,map(_xyz,targets)))
+    if aim is None:
+        aim = _b.data.objects.new(cam.name+' aim',None)
+        scene.collection.objects.link(aim)
+    with _at_frames(scene):
+        _replace_track(cam,'location',movement,'LINEAR' if constantSpeed else ease,(cam,cam.data))
+        _replace_track(cam.data,'lens',list(zip(times,lenses)),ease,(cam,cam.data))
+        _replace_track(aim,'location',goals,'LINEAR' if dynamic else ease)
+        _bake_camera(cam,aim,samples,focus)
+    return aim
+
+
+def composeCamera(cam, obj, anchor=(.5,.5), width=.8, recursive=False):
+    """Translate a free perspective camera at fixed orientation and lens. Center evaluated projected bounds at normalized bottom-left anchor with given frame width fraction. Reject depth clipping. Return camera. | c=lookup("Camera")
+composeCamera(c,lookup("Cube"),anchor:(.5,.6),width:.4)"""
+    import numpy as np
+    _b.context.view_layer.update()
+    _free_transform(cam)
+    x,y = anchor
+    if (cam.type!='CAMERA' or cam.data.type!='PERSP' or not 0<width<=1 or not 0<=x<=1 or not 0<=y<=1):
+        raise ValueError('Expected a perspective camera, normalized anchor and positive width up to 1')
+    inv = cam.matrix_world.to_quaternion().inverted().to_matrix()
+    points = []
+    for world,verts in _mesh_parts(obj,True,recursive):
+        mat = np.asarray(inv.to_4x4() @ world,dtype=np.float64)
+        points.append(mat[:3,:3] @ _coords(verts).T+mat[:3,3,None])
+    if not points:
+        raise ValueError('Need geometry to compose')
+    px,py,pz = np.concatenate(points,axis=1)
+    lo,hi = _extents(cam.data.view_frame(scene=_b.context.scene))
+    # At dolly position z each point bounds the allowed horizontal translation.
+    # Equate the tightest two bounds to fill the requested width exactly.
+    left,right = [(lo.x+t*(hi.x-lo.x))/-lo.z for t in (x-width/2,x+width/2)]
+    low,high = (px+right*pz).max(),(px+left*pz).min()
+    z = (low-high)/(right-left)
+    depth = z-pz
+    if not (depth.min()>=cam.data.clip_start and depth.max()<=cam.data.clip_end):
+        raise ValueError('Requested composition exceeds camera clipping range')
+    slope = (lo.y+y*(hi.y-lo.y))/-lo.z
+    a,b = (py-slope*depth).min(),(py-slope*depth).max()
+    for _ in range(40):
+        mid = (a+b)*.5
+        projected = (py-mid)/depth
+        if projected.min()+projected.max()>2*slope:
+            a = mid
+        else:
+            b = mid
+    cam.location = inv.transposed() @ _Vector((low-right*z,(a+b)*.5,z))
+    _b.context.view_layer.update()
+    return cam
+
+
+# Category: validation
+def _camera_at(s,f,camera):
+    cam = s.camera if camera is None else _subject(camera,s,f)
+    if not cam or cam.type!='CAMERA' or cam.data.type not in ('PERSP','ORTHO'):
+        raise ValueError('Expected a perspective or orthographic camera')
+    return cam.evaluated_get(_b.context.evaluated_depsgraph_get())
+
+
+def _observed(value,s,f):
+    result = _subject(value,s,f)
+    if isinstance(result,_b.types.Object) and not result.visible_get():
+        raise ValueError('Target hidden in the current view layer: '+result.name)
+    return result
+
+
+def _triangle_surface(obj,recursive,visible=None,allow_hidden=False):
+    from mathutils.bvhtree import BVHTree
+    points,faces = [],[]
+    deps = _b.context.evaluated_depsgraph_get()
+    hidden = included = False
+    for part in [obj]+(children(obj,True) if recursive else []):
+        if part.type not in ('MESH','CURVE','SURFACE','FONT','META'):
+            continue
+        if (visible is not None and part not in visible) or not part.visible_get():
+            hidden = True
+            continue
+        included = True
+        source = part.evaluated_get(deps)
+        data = source.to_mesh()
+        try:
+            if data and data.polygons:
+                data.calc_loop_triangles()
+                start = len(points)
+                points.extend(source.matrix_world @ v.co for v in data.vertices)
+                faces.extend(tuple(start+i for i in t.vertices) for t in data.loop_triangles if t.area>0)
+        finally:
+            source.to_mesh_clear()
+    if allow_hidden and hidden and not included:
+        return None
+    if not faces:
+        raise ValueError('No nondegenerate surface triangles on '+obj.name)
+    return BVHTree.FromPolygons(points,faces,all_triangles=True),points,faces
+
+
+def _surface_gap(a,b):
+    from mathutils.geometry import intersect_line_line
+    if len(a[2])>len(b[2]):
+        a,b = b,a
+    ta,va,fa = a
+    tb,vb,fb = b
+    if ta.overlap(tb):
+        return 0.
+    # Closest features on disjoint triangles are vertex-face or edge-edge.
+    # Use only vertices referenced by faces, skipping loose guide geometry.
+    best = min(tree.find_nearest(verts[i])[3] for tree,verts,faces in ((ta,vb,fb),(tb,va,fa))
+               for i in {j for face in faces for j in face})
+    if not best:
+        return 0.
+    def edges(face):
+        i,j,k = face
+        return ((i,j),(j,k),(k,i))
+    seen = set()
+    for face in fa:
+        for i,j in edges(face):
+            if (i,j) in seen:
+                continue
+            seen.add((i,j))
+            seen.add((j,i))
+            p,q = va[i],va[j]
+            # Any closer edge must touch this midpoint sphere. Parallel and
+            # endpoint solutions are already bounded by the vertex tests.
+            for _,_,index,_ in tb.find_nearest_range((p+q)*.5,(p-q).length*.5+best):
+                for k,l in edges(fb[index]):
+                    r,t = vb[k],vb[l]
+                    pair = intersect_line_line(p,q,r,t)
+                    if pair:
+                        x,y = pair
+                        if (x-p).dot(x-q)<=0 and (y-r).dot(y-t)<=0:
+                            best = min(best,(x-y).length)
+    return best
+
+
+def checkClearance(a, b, frames, minimum=.001, scenes=None, recursive=False, raiseOnFail=True):
+    """Check minimum gap in BU between evaluated triangle surfaces. Intersections give zero. Does not classify containment, hair or instances. Prefer small collision proxies. Return checkTimeline report. | tool=move(box(.5,.5,.5),(2,0,0))
+gap=checkClearance("Cube",tool,[1,2],minimum:.1)"""
+    if not _math.isfinite(minimum) or minimum<=0:
+        raise ValueError('Expected positive clearance')
+    def gap(s,f):
+        x,y = _observed(a,s,f),_observed(b,s,f)
+        if x==y or recursive and (x in y.children_recursive or y in x.children_recursive):
+            raise ValueError('Check distinct surfaces')
+        return _surface_gap(_triangle_surface(x,recursive),_triangle_surface(y,recursive))
+    return checkTimeline(frames,gap,minimum=minimum,scenes=scenes,name='clearance',raiseOnFail=raiseOnFail)
+
+
+def _camera_objects(scene):
+    # Viewport ray casts include render-disabled and shadow-only scenery.
+    # A linked object may also occur in another enabled collection.
+    visible,seen = set(),set()
+    def visit(c):
+        if c.hide_render or c in seen:
+            return
+        seen.add(c)
+        visible.update(o for o in c.objects if not o.hide_render and
+                       (scene.render.engine!='CYCLES' or o.visible_camera))
+        for child in c.children:
+            visit(child)
+    visit(scene.collection)
+    return visible
+
+
+def _camera_hit(scene,deps,start,direction,length,visible):
+    # Float32 world positions need a small advance past a skipped face.
+    for _ in range(512):
+        if length<=0:
+            return None
+        hit,p,_,_,other,_ = scene.ray_cast(deps,start,direction,distance=length)
+        if not hit:
+            return None
+        if other in visible:
+            return other
+        advance = max(1e-7,p.length*4e-7)
+        length -= (p-start).length+advance
+        start = p+direction*advance
+    raise ValueError('Too many camera-invisible surfaces along the same ray')
+
+
+def _coverage(obj,frames,scenes,camera,grid,recursive,blocker,limit,raiseOnFail):
+    _count(grid,1)
+    if not 0<=limit<=1:
+        raise ValueError('Expected fraction in [0,1]')
+    detail = []
+    def measure(s,f):
+        subject = _observed(obj,s,f)
+        cam = _camera_at(s,f,camera)
+        visible = _camera_objects(s)
+        target = _triangle_surface(subject,recursive,visible)[0]
+        members = {subject,*children(subject,True)} if recursive else {subject}
+        # Exclude hidden proxy meshes from the grid as well as from the rays.
+        lo,hi = _extents(p for o in members if o in visible and o.visible_get()
+                         and o.type in ('MESH','CURVE','SURFACE','FONT','META')
+                         for p in screenBounds(cam,o))
+        obstacle = None
+        if blocker is not None:
+            other = _subject(blocker,s,f)
+            if subject==other or recursive and (subject in other.children_recursive or other in subject.children_recursive):
+                raise ValueError('Expected a separate blocker')
+            surface = _triangle_surface(other,recursive,visible,allow_hidden=True)
+            if surface is not None:
+                obstacle = surface[0]
+        data = cam.data
+        low,high = _extents(data.view_frame(scene=s))
+        rotation = cam.matrix_world.to_quaternion()
+        at = cam.matrix_world.translation
+        total = offscreen = blocked = 0
+        names = {}
+        deps = _b.context.evaluated_depsgraph_get()
+        for i in range(grid):
+            u = lo.x+(hi.x-lo.x)*(i+.5)/grid
+            for j in range(grid):
+                v = lo.y+(hi.y-lo.y)*(j+.5)/grid
+                x = low.x+(high.x-low.x)*u
+                y = low.y+(high.y-low.y)*v
+                if data.type=='PERSP':
+                    origin = at
+                    ray = _Vector((x,y,low.z)).normalized()
+                else:
+                    origin = at+rotation @ _Vector((x,y,0))
+                    ray = _Vector((0,0,-1))
+                direction = rotation @ ray
+                distance = target.ray_cast(origin,direction)[3]
+                if distance is None:
+                    continue
+                total += 1
+                near = data.clip_start/-ray.z
+                if not (0<=u<=1 and 0<=v<=1 and near<=distance<=data.clip_end/-ray.z):
+                    offscreen += 1
+                    continue
+                start = origin+direction*near
+                length = distance-near
+                if blocker is not None:
+                    hit = obstacle is not None and obstacle.ray_cast(start,direction,length)[0] is not None
+                else:
+                    other = _camera_hit(s,deps,start,direction,length,visible)
+                    hit = other is not None and other not in members
+                    if hit:
+                        names[other.name] = names.get(other.name,0)+1
+                blocked += int(hit)
+        if not total:
+            raise ValueError('No silhouette samples. Increase the grid or choose proxy geometry')
+        detail.append(dict(scene=s.name,frame=f,hits=total,offscreen=offscreen,blocked=blocked,blockers=names))
+        return blocked/total if blocker is not None else (total-offscreen-blocked)/total
+    bounds = dict(maximum=limit,name='occlusion') if blocker is not None else dict(minimum=limit,name='visibility')
+    result = checkTimeline(frames,measure,scenes=scenes,raiseOnFail=raiseOnFail,**bounds)
+    result['coverage'] = detail
+    return result
+
+
+def checkVisibility(obj, frames, minimum=.95, grid=12, camera=None, scenes=None, recursive=False, raiseOnFail=True):
+    """Estimate visible fraction of a projected surface by grid rays. Count clipping and nearer geometry as hidden. Skip render-disabled objects and Cycles camera exclusions. Return a timeline report with coverage and blocker counts. No opacity or shading. | visible=checkVisibility("Cube",[1],grid:8)"""
+    return _coverage(obj,frames,scenes,camera,grid,recursive,None,minimum,raiseOnFail)
+
+
+def checkOcclusion(obj, blocker, frames, maximum=0, grid=12, camera=None, scenes=None, recursive=False, raiseOnFail=True):
+    """Estimate the fraction of subject silhouette samples blocked by one evaluated surface. Hidden blockers contribute zero. Ignore other geometry and offscreen obstruction. Return a timeline report with coverage. | side=move(box(.2,.2,.2),(3,0,0))
+occlusion=checkOcclusion("Cube",side,[1])"""
+    if blocker is None:
+        raise ValueError('Select a blocker')
+    return _coverage(obj,frames,scenes,camera,grid,recursive,blocker,maximum,raiseOnFail)
+
+
+def checkFocus(subject, frames, tolerance=.01, camera=None, scenes=None, raiseOnFail=True, maxBlurPixels=None):
+    """Check subject depth error in BU with DOF on. If maxBlurPixels is supplied, instead bound the approximate thin-lens blur diameter in output pixels for perspective cameras. | c=focusOn(lookup("Camera"),lookup("Cube"))
+focus=checkFocus("Cube",[1])"""
+    limit = tolerance if maxBlurPixels is None else maxBlurPixels
+    if not _math.isfinite(limit) or limit<0:
+        raise ValueError('Expected nonnegative focus tolerance')
+    def measure(s,f):
+        c = _camera_at(s,f,camera)
+        data = c.data
+        if not data.dof.use_dof:
+            raise ValueError('Depth of field disabled')
+        point = _point(_observed(subject,s,f))
+        axis = c.matrix_world.col[2].xyz.normalized()
+        z = (c.matrix_world.translation-point).dot(axis)
+        if z<=0:
+            raise ValueError('Subject behind camera')
+        distance = _focus_distance(c)
+        if maxBlurPixels is None:
+            return abs(z-distance)
+        focal = unit(data.lens,'mm')
+        if data.type!='PERSP' or distance<=focal or data.dof.aperture_fstop<=0:
+            raise ValueError('Need perspective focus beyond focal length and positive aperture number')
+        lo,hi = _extents(data.view_frame(scene=s))
+        w,h = _pixels(None)
+        pixels = max(w/(hi.x-lo.x),h/(hi.y-lo.y))*abs(lo.z)
+        return pixels*focal*abs(distance-z)/(data.dof.aperture_fstop*z*(distance-focal))
+    return checkTimeline(frames,measure,maximum=limit,scenes=scenes,name='blur pixels' if maxBlurPixels is not None else 'focus distance error',raiseOnFail=raiseOnFail)
+
+
+def _motion_report(subject,frames,scenes,camera,screen,speed,acceleration,jerk,raiseOnFail,hold=None):
+    times = _ordered(frames)
+    limits = dict(displacement=hold) if hold is not None else dict(speed=speed,acceleration=acceleration,jerk=jerk)
+    for i,(key,limit) in enumerate(limits.items()):
+        if limit is not None and (len(times)<i+2 or not _math.isfinite(limit) or limit<0):
+            raise ValueError(f'Need nonnegative {key} limit and at least {i+2} samples')
+    if len(times)<2:
+        raise ValueError('Need at least two frames')
+    def position(s,f):
+        p = _point(_observed(subject,s,f))
+        if screen:
+            return _Vector(landmarks(_camera_at(s,f,camera),[p])[0])
+        return _xyz(p)
+    peaks = {}
+    scenes = _scene_list(scenes)
+    for scene in scenes:
+        rows = sampleTimeline(times,position,scene)
+        values = [r['value'] for r in rows]
+        for i,key in enumerate(limits):
+            if len(values)<2:
+                break
+            if key=='displacement':
+                values = [p-values[0] for p in values[1:]]
+            else:
+                # Factorial-scaled divided differences handle irregular spacing.
+                order = i+1
+                values = [(b-a)*order/(times[j+order]-times[j])
+                          for j,(a,b) in enumerate(zip(values,values[1:]))]
+            for j,v in enumerate(values):
+                value = v.length
+                if not _math.isfinite(value):
+                    raise ValueError('Nonfinite motion')
+                if key not in peaks or value>peaks[key]['value']:
+                    peaks[key] = dict(scene=scene.name,start=times[0 if key=='displacement' else j],
+                                      frame=times[j+i+1],value=value)
+    exceeded = [key for key,limit in limits.items() if limit is not None and peaks[key]['value']>limit]
+    if exceeded and raiseOnFail:
+        key = exceeded[0]
+        raise ValueError(f'{key} exceeds {limits[key]} at {peaks[key]}')
+    return dict(passed=not exceeded,samples=len(times)*len(scenes),peaks=peaks,exceeded=exceeded)
+
+
+def checkMotion(subject, frames, maxSpeed=None, maxAcceleration=None, maxJerk=None, scenes=None, raiseOnFail=True):
+    """Report peak finite differences of a world point or object origin in BU per frame, per frame squared and cubed at ascending times. Optional upper limits. | report=checkMotion("Cube",[1,2,3,4],maxAcceleration:.1)"""
+    return _motion_report(subject,frames,scenes,None,False,maxSpeed,maxAcceleration,maxJerk,raiseOnFail)
+
+
+def checkScreenMotion(subject, frames, maxPixels=None, maxAcceleration=None, maxJerk=None, camera=None, scenes=None, raiseOnFail=True):
+    """Check projected point speed, acceleration and jerk in pixels per frame and higher differences, including lens and camera motion. Return peaks and exceeded limits. | report=checkScreenMotion("Cube",[1,2],maxPixels:1)"""
+    return _motion_report(subject,frames,scenes,camera,True,maxPixels,maxAcceleration,maxJerk,raiseOnFail)
+
+
+def checkHold(subject, frames, maxPixels=1, camera=None, scenes=None, raiseOnFail=True):
+    """Bound total projected displacement of a point from its first position in output pixels. Return peak drift per sampled sequence. | report=checkHold("Cube",[1,2,3],maxPixels:1)"""
+    if maxPixels is None:
+        raise ValueError('Expected a hold threshold')
+    return _motion_report(subject,frames,scenes,camera,True,None,None,None,raiseOnFail,hold=maxPixels)
+
+
 # Category: material
 def uniqueMaterial(obj, slot=0):
     """Copy material at slot index into an object-linked override, preserving shared mesh and other users. Return new Material. | m=uniqueMaterial(lookup("Cube"))"""
@@ -1336,16 +2057,119 @@ def smooth(obj):
     return obj
 
 
+# Category: audio
+def sound(path, at=1, channel=None, volume=1, trim=0, duration=None, fadeIn=0, fadeOut=0, name=None, pack=False, scene=None):
+    """Create a native sequencer Sound strip at an integer frame with optional source trim, duration and linear volume fades in frames. Pick a free channel unless supplied. Return strip. | cue=sound("tap.wav",at:8,volume:.8,pack:True)"""
+    s, = _scene_list(scene)
+    path = _asset_path(path)
+    if not _os.path.isfile(path):
+        raise FileNotFoundError(path)
+    if type(at)!=int or any(type(n)!=int or n<0 for n in (trim,fadeIn,fadeOut)):
+        raise ValueError('Expected integer start and nonnegative integer trim and fades')
+    _times([at-trim])
+    if duration is not None:
+        _count(duration,1)
+    max_channel = _b.types.SoundStrip.bl_rna.properties['channel'].hard_max
+    if channel is not None and (type(channel)!=int or not 1<=channel<=max_channel):
+        raise ValueError('Channel outside sequencer range')
+    if not _math.isfinite(volume) or not 0<=volume<=_b.types.SoundStrip.bl_rna.properties['volume'].hard_max:
+        raise ValueError('Invalid strip volume')
+    if fadeIn or fadeOut:
+        _editable(s,None)
+    editor = s.sequence_editor or s.sequence_editor_create()
+    existing = [(strip.channel,strip.left_handle,strip.right_handle) for strip in editor.strips]
+    old = set(_b.data.sounds)
+    strip = editor.strips.new_sound(name or _os.path.basename(path),path,channel or 1,at-trim)
+    source = strip.sound
+    try:
+        length = strip.content_duration-trim
+        count = length if duration is None else duration
+        if not source or not 0<count<=length or fadeIn+fadeOut>count:
+            raise ValueError('Requested trim, duration or fades exceed sound length')
+        end = at+count
+        _times([at,end])
+        occupied = {ch for ch,a,b in existing if at<b and end>a}
+        track = channel or next((i for i in range(1,max_channel+1) if i not in occupied),None)
+        if not track or track in occupied:
+            raise ValueError('Sound would overlap another strip on this channel')
+        strip.left_handle,strip.right_handle = at,end
+        strip.channel = track
+        if (strip.left_handle,strip.right_handle,strip.channel)!=(at,end,track):
+            raise ValueError('Cannot place strip at requested interval')
+        strip.volume = volume
+        if pack and not source.packed_file:
+            source.pack()
+            if not source.packed_file:
+                raise ValueError('Unable to pack sound')
+        if fadeIn or fadeOut:
+            fades = {}
+            if fadeIn:
+                fades.update({at:0,at+fadeIn:volume})
+            if fadeOut:
+                fades.update({end-fadeOut:volume,end:0})
+            with _active_scene(s),_at_frames(s):
+                animate(s,strip.path_from_id('volume'),sorted(fades.items()),ease='LINEAR')
+        return strip
+    except Exception:
+        editor.strips.remove(strip)
+        if source and source not in old and not source.users:
+            _b.data.sounds.remove(source)
+        raise
+
+
 # Category: scene
+def _packed_strip_paths():
+    # Blender also enumerates a Sound strip's backing path on the Scene,
+    # even when the sound ID itself is packed and independent of that file.
+    packed,external = set(),set()
+    for s in _b.data.scenes:
+        if s.sequence_editor:
+            for strip in s.sequence_editor.strips_all:
+                if strip.type=='SOUND' and strip.sound:
+                    asset = strip.sound
+                    path = _b.path.abspath(asset.filepath,library=asset.library)
+                    (packed if asset.packed_file else external).add(_os.path.normpath(path))
+                elif strip.type=='MOVIE':
+                    external.add(_os.path.normpath(_b.path.abspath(strip.filepath,library=s.library)))
+    return packed-external
+
+
+def _packable():
+    for asset in [*_b.data.images,*_b.data.fonts,*_b.data.sounds]:
+        if asset.library or asset.packed_file or not asset.filepath or asset.filepath=='<builtin>':
+            continue
+        if isinstance(asset,_b.types.Image) and asset.source!='FILE':
+            continue
+        yield asset
+
+
+def packAssets():
+    """Pack local file-backed single images, fonts and sounds into the current project. Preflight missing paths. Return newly packed type, name and byte counts. Does not save. | packed=packAssets()"""
+    assets = list(_packable())
+    for asset in assets:
+        path = _b.path.abspath(asset.filepath)
+        if not _os.path.isfile(path):
+            raise FileNotFoundError(path)
+    result = []
+    for asset in assets:
+        asset.pack()
+        if not asset.packed_file:
+            raise ValueError('Packing failed: '+asset.name)
+        result.append(dict(type=asset.id_type,name=asset.name,bytes=asset.packed_file.size))
+    return result
+
+
 def missingAssets():
     """Return missing external paths from Blender file path map, excluding packed files. No sequence or UDIM expansion. | paths=missingAssets()"""
-    return sorted({p for p in _b.utils.blend_paths(absolute=True,packed=False) if p and not _os.path.exists(p)})
+    packed = _packed_strip_paths()
+    return sorted({p for p in _b.utils.blend_paths(absolute=True,packed=False)
+                   if p and _os.path.normpath(p) not in packed and not _os.path.exists(p)})
 
 
 # Category: lighting
 def environment(path, strength=1, rotation=0):
     """Assign a new HDRI World, leaving previous world data intact. Rotation around Z in radians. Return World. | world=environment("studio.exr",rotation:35deg)"""
-    image = _b.data.images.load(_os.path.abspath(path),check_existing=False)
+    image = _b.data.images.load(_asset_path(path),check_existing=False)
     world = _b.data.worlds.new('Environment')
     if not world.node_tree:
         world.use_nodes = True
@@ -2278,6 +3102,413 @@ def duplicate(obj, linked=True, name=None, collection=None):
     return copy
 
 
+# Category: assembly
+def _independent_roots(objects):
+    roots = list(objects)
+    if not roots or any(not isinstance(o,_b.types.Object) for o in roots) or len(roots)!=len(set(roots)):
+        raise ValueError('Expected distinct object roots')
+    for o in roots:
+        if o.constraints or o.parent_type!='OBJECT' or not o.is_editable:
+            raise ValueError('Use editable, unconstrained objects with ordinary parenting')
+        p = o.parent
+        while p:
+            if p in roots:
+                raise ValueError('Nested object roots')
+            p = p.parent
+    return roots
+
+
+def assembly(name, parts, pivot=(0,0,0), collection=None):
+    """Group independent roots under an editable Empty at a world point or object origin, preserving world transforms. Return the Empty. | base=box(.5,.5,.1)
+top=move(cylinder(.15,.2),(0,0,.15))
+kit=assembly("Kit",[base,top])"""
+    parts = _independent_roots(parts)
+    _b.context.view_layer.update()
+    point = _xyz(_point(pivot))
+    target = _collection(collection)
+    root = _b.data.objects.new(name,None)
+    target.objects.link(root)
+    root.location = point
+    parent(parts,root)
+    return root
+
+
+def anchor(obj, name, at=None):
+    """Create a named Empty at a local XYZ attachment point, or retrieve it by name among direct children. Return the Empty. | kit=assembly("Case",[box(.2,.2,.1)])
+lid=anchor(kit,"hinge",(0,.1,.05))"""
+    return _anchor(obj,name,at)
+
+
+def _anchor(obj,name,at=None):
+    if not isinstance(name,str) or not name.strip():
+        raise ValueError('Expected a nonempty anchor name')
+    found = [c for c in obj.children if c.get('_asdblend_anchor')==name]
+    if at is None:
+        if len(found)!=1:
+            raise ValueError('Missing or ambiguous anchor '+name)
+        return found[0]
+    if found:
+        raise ValueError('Existing anchor '+name)
+    point = _xyz(at)
+    target = obj.users_collection[0] if obj.users_collection else _collection(None)
+    mark = _b.data.objects.new(name,None)
+    target.objects.link(mark)
+    mark['_asdblend_anchor'] = name
+    mark.parent = obj
+    mark.location = point
+    mark.empty_display_size = .05
+    _b.context.view_layer.update()
+    return mark
+
+
+def variant(root, at=None, materials=None, linked=True, name=None, collection=None):
+    """Copy a hierarchy to a world point, remapping internal parents and direct modifier or constraint object references. Override slots by original material name or ID. Data stays linked by default. Actions remain shared. Return the new root. | kit=assembly("Kit",[box(.2,.2,.1)])
+other=variant(kit,at:(1,0,0))"""
+    _b.context.view_layer.update()
+    parts = [root,*root.children_recursive]
+    overrides = {} if materials is None else dict(materials)
+    point = _xyz(at) if at is not None else None
+    if root.constraints or root.parent_type!='OBJECT':
+        raise ValueError('Expected an unconstrained hierarchy root')
+    used = {slot.material for o in parts for slot in o.material_slots if slot.material}
+    replacements = {}
+    for source,mat in overrides.items():
+        src = _b.data.materials[source] if isinstance(source,str) else source
+        if src not in used or src in replacements or not isinstance(mat,_b.types.Material):
+            raise ValueError('Expected distinct materials used by the source hierarchy and replacement Materials')
+        replacements[src] = mat
+    copies = {o:duplicate(o,linked=linked,collection=collection) for o in parts}
+    for old,new in copies.items():
+        if old==root:
+            new.parent = None
+            new.matrix_world = old.matrix_world.copy()
+            if name is not None:
+                new.name = name
+            if point is not None:
+                new.matrix_world.translation = point
+        else:
+            new.parent = copies[old.parent]
+            new.matrix_parent_inverse = old.matrix_parent_inverse.copy()
+        for item in [*new.modifiers,*new.constraints]:
+            for prop in item.bl_rna.properties:
+                if prop.type=='POINTER' and not prop.is_readonly and prop.fixed_type==_b.types.Object.bl_rna:
+                    value = getattr(item,prop.identifier)
+                    if value in copies:
+                        setattr(item,prop.identifier,copies[value])
+        for slot in new.material_slots:
+            if slot.material in replacements:
+                _override_slot(slot,replacements[slot.material])
+    _b.context.view_layer.update()
+    return copies[root]
+
+
+def _support_axes(on,face):
+    axes = dict(top=(2,1),bottom=(2,-1),front=(1,-1),back=(1,1),left=(0,-1),right=(0,1))
+    if face not in axes:
+        raise ValueError('Choose a face from '+', '.join(axes))
+    _b.context.view_layer.update()
+    rotation = on.matrix_world.to_quaternion()
+    return rotation,rotation.inverted().to_matrix().to_4x4(),*axes[face]
+
+
+def place(obj, on, face='top', gap=0, at=None, anchor=None, surface=True):
+    """Translate a hierarchy to a support face in the target's rotated axes. Center a ray on the target or world at. Use a named local anchor instead, or surface:False for bounds. Gap in BU. Return obj. | table=box(3,2,.1)
+o=place(sphere(.2),table,gap:1mm)"""
+    _independent_roots([obj])
+    if obj==on or on in obj.children_recursive or at is not None and anchor is not None or not _math.isfinite(gap):
+        raise ValueError('Need independent support, finite gap and at most one placement target')
+    rotation,inv,k,sign = _support_axes(on,face)
+    lo,hi = _measure(obj,True,True,transform=inv)
+    contact = (lo+hi)*.5
+    contact[k] = lo[k] if sign>0 else hi[k]
+    if anchor is not None:
+        goal = inv @ _anchor(on,anchor).matrix_world.translation
+    else:
+        low,high = _measure(on,True,on.type=='EMPTY',transform=inv)
+        goal = (low+high)*.5 if at is None else inv @ _xyz(_point(at))
+        goal[k] = high[k] if sign>0 else low[k]
+        if surface:
+            if on.type=='EMPTY':
+                raise ValueError('Use an actual support mesh, an anchor or surface:False')
+            direction = _Vector((0,0,0))
+            direction[k] = -sign
+            goal[k] += sign*max((high-low).length*.01,.0001)
+            hit = surfaceSampler(on)(rotation @ goal,rotation @ direction)
+            if not hit:
+                raise ValueError('No surface below the specified point')
+            goal = inv @ hit[0]
+    goal[k] += gap*sign
+    move(obj,rotation @ (goal-contact))
+    _b.context.view_layer.update()
+    return obj
+
+
+def arrange(objects, inside, columns=None, gap=0, padding=0, above=False):
+    """Pack hierarchy bounds into a centered row-major grid in the container's rotated XY axes. Use its lowest Z as the floor, or above:True for its top. Fit all bounds before moving. Return roots in input order. | tray=box(2,1,.2)
+parts=arrange([sphere(.15),box(.3,.4,.1)],tray,gap:.05,above:True)"""
+    roots = _independent_roots(objects)
+    if columns is not None:
+        _count(columns,1)
+    if (not all(_math.isfinite(v) and v>=0 for v in (padding,gap)) or
+        inside in roots or any(inside in o.children_recursive for o in roots)):
+        raise ValueError('Need a separate container and nonnegative gap and padding')
+    rotation,inv,_,_ = _support_axes(inside,'top')
+    low,high = _measure(inside,True,inside.type=='EMPTY',transform=inv)
+    bounds = [_measure(o,True,True,transform=inv) for o in roots]
+    sizes = [hi-lo for lo,hi in bounds]
+    width,depth,height = high-low
+    if not above and max(s.z for s in sizes)>height+1e-6:
+        raise ValueError('Objects exceed container height')
+    candidates = []
+    for n in ([min(columns,len(roots))] if columns else range(1,len(roots)+1)):
+        widths = [max(s.x for s in sizes[i::n]) for i in range(n)]
+        depths = [max(s.y for s in sizes[i:i+n]) for i in range(0,len(sizes),n)]
+        w,d = sum(widths)+gap*(n-1),sum(depths)+gap*(len(depths)-1)
+        if w+2*padding<=width+1e-6 and d+2*padding<=depth+1e-6:
+            candidates.append((max(w/max(width,1e-9),d/max(depth,1e-9)),n,w,d,widths,depths))
+    if not candidates:
+        raise ValueError('Grid does not fit container')
+    _,n,w,d,widths,depths = min(candidates)
+    def centers(start,spans):
+        for size in spans:
+            yield start+size/2
+            start += size+gap
+    xs = list(centers((low.x+high.x-w)/2,widths))
+    ys = list(centers((low.y+high.y-d)/2,depths))
+    for i,(o,(lo,hi)) in enumerate(zip(roots,bounds)):
+        target = _Vector((xs[i%n],ys[i//n],high.z if above else low.z))
+        base = _Vector(((lo.x+hi.x)/2,(lo.y+hi.y)/2,lo.z))
+        move(o,rotation @ (target-base))
+    _b.context.view_layer.update()
+    return roots
+
+
+# Category: material
+def _surface_inputs(shader,base=(.8,.8,.8,1),rough=.5,sss=0,ior=1.5,metallic=0,coat=0,transmission=0,anisotropy=0,alpha=1):
+    tree = shader.id_data
+    for name,value in [('Base Color',base),('Roughness',rough),('Subsurface Weight',sss),('IOR',ior),
+                       ('Metallic',metallic),('Coat Weight',coat),('Transmission Weight',transmission),
+                       ('Anisotropic',anisotropy),('Alpha',alpha)]:
+        if isinstance(value,_b.types.Image):
+            texnode = tree.nodes.new('ShaderNodeTexImage')
+            texnode.image = value
+            tree.links.new(texnode.outputs[0],shader.inputs[name])
+        elif isinstance(value,_b.types.NodeSocket):
+            if value.id_data!=tree or not value.is_output:
+                raise ValueError('Expected an output in the same material')
+            tree.links.new(value,shader.inputs[name])
+        else:
+            shader.inputs[name].default_value = value
+
+
+def layer(mat, overlay=None, mask=.5, **surface):
+    """Mix another shader over the active material surface. Supply a shader node in this tree or Principled keywords such as base and rough. Use a scalar mask or output socket. Return the Mix Shader node. | m=material(#826a47,metallic:1)
+mixNode=layer(m,mask:.3,rough:.5,transmission:.8)"""
+    tree = mat.node_tree
+    output = tree.get_output_node('ALL')
+    if not output or not output.inputs['Surface'].is_linked:
+        raise ValueError('Expected a connected material surface')
+    base = output.inputs['Surface'].links[0].from_socket
+    if isinstance(mask,_b.types.NodeSocket):
+        if mask.id_data!=tree or not mask.is_output or mask.type not in ('VALUE','RGBA','VECTOR'):
+            raise ValueError('Expected a mask output in this tree')
+    elif not 0<=mask<=1:
+        raise ValueError('Expected mask in [0,1]')
+    if overlay is not None:
+        if surface or overlay.id_data!=tree or not overlay.outputs or overlay.outputs[0].type!='SHADER':
+            raise ValueError('Pass a shader from this tree or Principled settings')
+    else:
+        overlay = node(mat,'ShaderNodeBsdfPrincipled')
+        try:
+            _surface_inputs(overlay,**surface)
+        except Exception:
+            tree.nodes.remove(overlay)
+            raise
+        overlay.location = (output.location.x-320,output.location.y-580)
+    blend = node(mat,'ShaderNodeMixShader')
+    blend.location = output.location.copy()
+    output.location.x += 240
+    if isinstance(mask,_b.types.NodeSocket):
+        tree.links.new(mask,blend.inputs[0])
+    else:
+        blend.inputs[0].default_value = mask
+    tree.links.new(base,blend.inputs[1])
+    tree.links.new(overlay.outputs[0],blend.inputs[2])
+    tree.links.new(blend.outputs[0],output.inputs['Surface'])
+    return blend
+
+
+def animateInput(source, name, values, ease='BEZIER', slot=None):
+    """Key an unlinked numeric or color input on a node, or a material's unique Principled shader. Return the node. | m=material()
+animateInput(m,"Roughness",[(1,.9),(13,.15)],ease:"SINE:IN_OUT")"""
+    shader = findNode(source,'ShaderNodeBsdfPrincipled') if isinstance(source,_b.types.Material) else source
+    sock = _socket(shader.inputs,name)
+    if sock.is_linked or sock.type not in ('VALUE','RGBA','VECTOR','INT'):
+        raise ValueError('Expected an unlinked numeric input')
+    animate(shader.id_data,sock.path_from_id('default_value'),values,ease,slot)
+    return shader
+
+
+def mapping(texture, coordinates='UV', scale=(1,1,1), offset=(0,0,0), rotation=(0,0,0), uv=None):
+    """Connect a Mapping node to a free texture Vector input. Choose a Texture Coordinate output or named UV layer. Return Mapping. | m=material()
+n=node(m,"ShaderNodeTexNoise")
+mapping(n,"Generated",scale:(2,2,1))"""
+    tree = texture.id_data
+    if _socket(texture.inputs,'Vector').is_linked:
+        raise ValueError('Texture coordinates already linked')
+    scale,offset,rotation = map(_xyz,(scale,offset,rotation))
+    if uv and coordinates!='UV':
+        raise ValueError('Named UV map requires UV coordinates')
+    coords = node(tree,'ShaderNodeUVMap' if uv else 'ShaderNodeTexCoord')
+    if coordinates not in coords.outputs:
+        tree.nodes.remove(coords)
+        raise ValueError('Unknown texture coordinates: '+coordinates)
+    if uv:
+        coords.uv_map = uv
+    mapper = node(tree,'ShaderNodeMapping')
+    mapper.location = (texture.location.x-240,texture.location.y)
+    coords.location = (texture.location.x-480,texture.location.y)
+    setInput(mapper,'Scale',scale)
+    setInput(mapper,'Location',offset)
+    setInput(mapper,'Rotation',rotation)
+    link(coords,coordinates,mapper,'Vector')
+    link(mapper,'Vector',texture,'Vector')
+    return mapper
+
+
+def microSurface(mat, grain, depth, strength=.25, shader=None):
+    """Add object-coordinate noise at local grain scale and bump depth in BU to a free Principled Normal input. Return Bump. | m=material(#e5c5a9)
+b=microSurface(m,.6mm,.02mm)"""
+    shader = shader if shader is not None else findNode(mat,'ShaderNodeBsdfPrincipled')
+    if (shader.id_data!=mat.node_tree or _socket(shader.inputs,'Normal').is_linked or
+        not all(map(_math.isfinite,(grain,depth,strength))) or grain<=0 or depth<0 or not 0<=strength<=1):
+        raise ValueError('Expected a free Normal, positive grain, nonnegative depth and unit strength')
+    noise = setInput(node(mat,'ShaderNodeTexNoise'),'Scale',1/grain)
+    bump = setInput(node(mat,'ShaderNodeBump'),'Distance',depth)
+    setInput(bump,'Strength',strength)
+    bump.location = (shader.location.x-250,shader.location.y-250)
+    noise.location = (bump.location.x-240,bump.location.y)
+    mapping(noise,'Object')
+    link(noise,'Fac',bump,'Height')
+    link(bump,'Normal',shader,'Normal')
+    return bump
+
+
+# Category: graphics
+def text(body, size=1, font=None, align='CENTER', vertical='CENTER', tracking=0, spacing=1, extrude=0, name='Text', collection=None):
+    """Create editable XY text facing +Z. Accept a font path or VectorFont, alignment, extra character spacing and line spacing. Size and extrusion in local BU. Return Object. | label=text("NORTH",size:.04,tracking:.15)"""
+    if not isinstance(body,str) or not all(map(_math.isfinite,(size,tracking,spacing,extrude))) or size<=0 or spacing<=0 or extrude<0:
+        raise ValueError('Expected text, positive size and spacing, and nonnegative extrusion')
+    target = _collection(collection)
+    if font is not None and not isinstance(font,_b.types.VectorFont):
+        font = _b.data.fonts.load(_asset_path(font),check_existing=True)
+    data = _b.data.curves.new(name,'FONT')
+    try:
+        data.body,data.size = body,size
+        if font is not None:
+            data.font = font
+        data.align_x,data.align_y = align,vertical
+        data.space_character,data.space_line = 1+tracking,spacing
+        data.extrude = extrude
+    except Exception:
+        _b.data.curves.remove(data)
+        raise
+    obj = _b.data.objects.new(name,data)
+    target.objects.link(obj)
+    return obj
+
+
+def imagePlane(image, width=1, height=None, alpha=True, name='Artwork', collection=None):
+    """Create a centered, UV-mapped XY image facing +Z with a Principled material. Load a file independently or reuse a supplied Image with its color settings. Height defaults to the image aspect. Return Object. | py { import bpy }
+panel=imagePlane(bpy.data.images.new("Test",8,4),width:.5)"""
+    if not isinstance(image,_b.types.Image):
+        image = _b.data.images.load(_asset_path(image),check_existing=False)
+    w,h = image.size
+    if not w or not h:
+        raise ValueError('Image could not be decoded')
+    height = width*h/w if height is None else height
+    if min(width,height)<=0 or not all(map(_math.isfinite,(width,height))):
+        raise ValueError('Expected positive image dimensions')
+    obj = plane(width,height,collection)
+    obj.name = name
+    uv = obj.data.uv_layers.new(name='UVMap')
+    for loop,point in zip(obj.data.loops,[(0,0),(1,0),(1,1),(0,1)]):
+        uv.uv[loop.index].vector = point
+    mat = material(image)
+    mat.name = name
+    if alpha:
+        source = findNode(mat,'ShaderNodeTexImage')
+        link(source,'Alpha',findNode(mat,'ShaderNodeBsdfPrincipled'),'Alpha')
+    assign(obj,mat)
+    return obj
+
+
+def svg(path, width=None, name='Artwork', collection=None):
+    """Import a trusted SVG with Blender's SVG curve importer. Center editable paths under an Empty and optionally fit world width. Return root. | art=svg("examples/seal.svg",width:.4)"""
+    if width is not None and (not _math.isfinite(width) or width<=0):
+        raise ValueError('Expected a positive width')
+    target = _collection(collection)
+    path = _asset_path(path)
+    if not _os.path.isfile(path) or not path.lower().endswith('.svg'):
+        raise ValueError('Expected an SVG file')
+    if 'svg' not in dir(_b.ops.import_curve):
+        raise ValueError('Enable the Blender SVG curve importer')
+    initial = set(_b.data.objects)
+    groups = set(_b.data.collections)
+    if 'FINISHED' not in _b.ops.import_curve.svg(filepath=path):
+        raise ValueError('SVG import failed')
+    parts = [o for o in _b.data.objects if o not in initial and o.type=='CURVE']
+    if not parts:
+        raise ValueError('Expected SVG paths')
+    _b.context.view_layer.update()
+    for o in parts:
+        if target not in o.users_collection:
+            target.objects.link(o)
+        for coll in o.users_collection:
+            if coll not in groups and coll!=target:
+                coll.objects.unlink(o)
+    for coll in set(_b.data.collections)-groups:
+        if not coll.objects and not coll.children:
+            _b.data.collections.remove(coll)
+    lo,hi = _extents(p for o in parts for p in _vertices(o,True,False))
+    root = assembly(name,parts,pivot=(lo+hi)*.5,collection=target)
+    root.location = (0,0,0)
+    if width is not None:
+        if hi.x==lo.x:
+            raise ValueError('SVG has no horizontal extent')
+        root.scale = (width/(hi.x-lo.x),)*3
+    _b.context.view_layer.update()
+    return root
+
+
+def decal(on, artwork, face='front', offset=.0001, wrap=False, at=None, subdivisions=None):
+    """Mount free planar XY artwork on a target face and parent it. Optional native projection onto a mesh for curved surfaces. World at sets the lateral center. Return artwork. | body=cylinder(.5,1)
+label=decal(body,text("A",size:.2),wrap:True)"""
+    _free_transform(artwork)
+    if subdivisions is None:
+        subdivisions = 4 if artwork.type=='MESH' else 2
+    if (artwork==on or on in artwork.children_recursive or not _math.isfinite(offset) or offset<0
+        or type(subdivisions)!=int or not 0<=subdivisions<=6):
+        raise ValueError('Expected independent artwork, nonnegative offset and 0 to 6 subdivisions')
+    if wrap and (on.type!='MESH' or artwork.type not in ('MESH','FONT','CURVE') or artwork.children):
+        raise ValueError('Wrap a single mesh, text or curve on a mesh')
+    q,inv,k,sign = _support_axes(on,face)
+    normal = _Vector((0,0,0))
+    normal[k] = sign
+    up = _Vector((0,1,0) if k==2 else (0,0,1))
+    basis = _Matrix((up.cross(normal),up,normal)).transposed().to_quaternion()
+    artwork.rotation_euler = (q @ basis).to_euler(artwork.rotation_mode)
+    place(artwork,on,face=face,gap=max(offset,.0001) if wrap else offset,at=at,surface=False)
+    if wrap:
+        if subdivisions:
+            modifier(artwork,'SUBSURF',subdivision_type='SIMPLE',levels=subdivisions,render_levels=subdivisions)
+        modifier(artwork,'SHRINKWRAP',target=on,wrap_method='PROJECT',use_project_z=True,
+                 use_positive_direction=False,use_negative_direction=True,offset=offset)
+    parent(artwork,on)
+    return artwork
+
+
+# Category: instancing
 def _instance_batch(obj, placements, name, collection=None):
     if obj.type not in {'MESH','CURVE','FONT','SURFACE'}:
         raise ValueError('Expected a geometry object')

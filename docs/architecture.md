@@ -2,13 +2,15 @@
 
 src/compiler.ts lexes DSL tokens with line and column positions. src/native.ts uses the host CPython tokenizer inside an open delimiter to locate each py boundary, ignoring string and comment braces. Only source text passes through this build step. The recursive parser groups statements and nested block bodies into a tree. Emission validates block shapes, return scope, keywords, properties and literals. Expression token rewriting delegates precedence and final syntax checks to CPython compile without executing user code.
 
+For inputs of at least 64 KiB both the tokenizer and syntax check read standard input from a private temporary file descriptor to avoid blocking a full synchronous child pipe. The host closes the descriptor and removes the temporary directory even on Python failure.
+
 Mixed scripts embed runtime.py once. Python-only scripts skip reading that resource entirely. A standalone script needs no separate service, object bridge or Node dependency in Blender. The CLI keeps a generated-line to input-line map for execution diagnostics. Runtime helper frames remain in the traceback. Generated columns can differ after expansion. Configuration calls map to the block header.
 
 Both execution modes use the same Blender arguments and source map. The default runner buffers the child’s output. The streaming runner pipes the original bytes to each destination and decodes a separate copy for traceback matching. It keeps a bounded tail per channel for split lines and a set of mapped source lines. Waiting for the child’s `close` event lets both pipes finish before reporting locations and removing temporary files. See [output and cancellation](compatibility.md#output-and-cancellation).
 
 Add a helper first in py, move to a sibling module and import normally. For distribution add an ordinary function in runtime.py with the existing signature and docstring convention for API discovery. Add a real data assertion and regenerate the API reference. No compiler changes for new operations.
 
-The CLI loads inspection.py and review.py through worker.py for both one-shot reports and live requests. Standalone compilation excludes these files. Categories come from section comments in runtime.py. After building, run `node scripts/api.mjs` to regenerate the reference from `asdblend api --json`.
+The CLI loads inspection.py, review.py and delivery.py through worker.py. Live review and one-shot commands share the same renderer. Packaging and handoff run in one-shot processes. Render recovery and handoff share the batch receipt lookup, PNG validation and output-to-source frame mapping in `runtime.py`. Preview and handoff use the same frame-rate conversion and FFmpeg encoder in `review.py`. Standalone compilation excludes these files. Categories come from section comments in runtime.py. After building, run `node scripts/api.mjs` to regenerate the reference from `asdblend api --json`.
 
 ## Procedural operations
 
@@ -43,3 +45,11 @@ The worker scopes a source loader to the trusted project tree. It reads fresh so
 ### Delivery
 
 Scene-settings reviews and `renderBatch` use one temporary-settings renderer. Batch jobs stage each frame in its output filesystem and publish it with an exclusive hard link. An immutable manifest and per-frame checksums guard resume. A separate hard link to each published frame lets repair distinguish in-place damage from a replacement at the same path. Rate changes compose Blender time remapping with the original scene mapping so Cycles can evaluate the shutter interval in the new timeline. See [sequence delivery](production.md#resume-a-frame-sequence).
+
+## Portable inputs and output checks
+
+Shot checks call ordinary runtime functions through the existing scene and timeline scopes. Triangle queries operate on temporary evaluated meshes. Sampling uses Blender camera projection and returns ordinary dictionaries. Audio strips and gain keys are native sequencer and animation data. All operations are available in mixed scripts or the in-process Python module. The language has no product, shot or editor-specific constructs.
+
+Bundle creation reuses the worker's local Python import tracking. During the build an input callback records source assets consumed by helpers, including imports that become editable curves. The entry, imported modules and declared inputs are checked again before publishing. Blender file dependencies are checked separately. Creating the directory exclusively and publishing the manifest last keeps existing paths protected. `bundle --verify` reads the listed files without running the entry script.
+
+Batch overrides identify the Cycles sample count by output number. The handoff reads existing manifests, validates receipt hashes and PNG dimensions, and derives source times with the same frame-rate mapping as rendering. For a movie, frame links are numbered privately from zero, with a copy fallback across filesystems. Review and handoff share a single-threaded FFmpeg encoder. Optional AAC stream copying compares compressed packet content and timing before publication. These command implementations stay outside the standalone runtime.

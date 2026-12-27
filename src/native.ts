@@ -1,4 +1,40 @@
 import { spawnSync } from "node:child_process";
+import {
+  closeSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+// Avoid a synchronous stdin pipe stall on macOS when the script is larger
+// than the socket buffer. Keep the same isolated Python entry and stdin API.
+export function pythonCheck(program: string, input: string) {
+  const python = process.env.PYTHON || "python3";
+  const args = ["-I", "-c", program];
+  const options = { encoding: "utf8", maxBuffer: 64 * 1024 ** 2 } as const;
+  if (Buffer.byteLength(input) < 65536)
+    return spawnSync(python, args, { ...options, input });
+  const dir = mkdtempSync(join(tmpdir(), "asdblend-check-"));
+  try {
+    const file = join(dir, "input");
+    writeFileSync(file, input, { flag: "wx", mode: 0o600 });
+    const fd = openSync(file, "r");
+    try {
+      return spawnSync(python, args, {
+        ...options,
+        stdio: [fd, "pipe", "pipe"],
+      });
+    } finally {
+      closeSync(fd);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // Tokenize within an open delimiter so Python ignores the host indentation.
 const scan = String.raw`
 import sys,io,tokenize,json
@@ -24,11 +60,7 @@ prefix=next((l[:len(l)-len(l.lstrip())] for l in lines if l.strip() and not l.ls
 print(json.dumps([len("\n".join(lines))+1,[[l if i in protected else l.removeprefix(prefix),i in protected] for i,l in enumerate(lines,1)]]))
 `;
 export function native(s: string) {
-  const r = spawnSync(process.env.PYTHON || "python3", ["-I", "-c", scan], {
-    input: s,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 ** 2,
-  });
+  const r = pythonCheck(scan, s);
   if (r.error || r.status) throw Error(String(r.error || r.stderr));
   return JSON.parse(r.stdout) as [number, [string, boolean][]];
 }

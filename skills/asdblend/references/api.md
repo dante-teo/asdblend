@@ -1,9 +1,28 @@
-Use asdblend api NAME --json for details. Use object mode and single-user mesh data. displace uses local normals and distances. A nonzero falloff includes nearby points through space. Use a nonblank key:"FreshName" for reversible edits. Choose a fresh PNG path for render. Only use overwrite:True with explicit permission. Reacquire IDs with lookup after load. Image inputs use tex(path,srgb) for color or tex(path,linear) for data. Set disp and scale separately.
+# Choosing helpers
 
-Use api --category animation --examples for keys and clearKeys. Key camera lens on cam.data. Prefer scoped channel edits. Inspect shared data before mutation. Use uniqueMaterial(obj) for a per-object override and setInput on unlinked inputs. bbox returns evaluated vertex bounds in world BU by default. centerOf is a bounds midpoint. project and screenBounds do not infer occlusion. Check reflections visually. For review use render(out:"fresh/",frames:[1,11],size:(24,16),samples:1). Query doctor --devices --json before selecting a GPU.
+Use `asdblend api --search "tapered hair locks"` to find candidates. Read the signature, behavior and example with `asdblend api NAME`. Add `--json` for structured results.
 
-Filled curves discard Z. Keep fill:False for 3D paths. Blender can reuse a nearby key within 0.01 frame. clearKeys uses inclusive endpoints at Blender precision. Sequence frames must fit Blender’s frame_set limits.
+## Mesh edits
 
-See [animation projects](production.md) for `sampleTimeline`, `checkTimeline`, `checkContact`, `checkFraming`, `checkCamera`, `hairCurves` and `renderBatch`. For a shared action choose the exact active slot with `slot:owner.animation_data.action_slot` only after checking bindings.
+- Use object mode and single-user mesh data for local changes. Reacquire objects with `lookup` after loading a file.
+- `displace` moves vertices along local normals. Nonzero falloff can reach nearby surfaces through space. Use a fresh `key:"Lift"` to keep the change reversible.
+- Start surfaces with `grid`, `loft` or `ellipsoid`. Select with `near`, then `deform` or `inflate`. Reuse one `surfaceSampler` per evaluated shape for many rays.
+- For hair, use seeded `scatter` on a mesh or mask, then `groom` with optional guides. Use `strands` for hand-authored paths. Keep `fill:False` on 3D curves. Filled curves discard Z.
 
-For procedural surfaces start with grid, loft or ellipsoid. For weighted local edits use near then deform or inflate with a fresh key. Paint a mask into a point color attribute and pass its name to procedural. Create one surfaceSampler per evaluated shape, then reuse it for many rays. For hair use a seeded scatter on mesh or mask, followed by groom with optional guide paths. Use strands for hand-authored paths. For a fixed camera pose use landmarks and alignCamera to fit reference pixels. Check residual error and a matching render. Query individual signatures with api NAME.
+## Materials
+
+| Goal | Operation |
+| --- | --- |
+| Give a new mesh its first material | `assign(o,m)` appends a data slot. Existing face indices stay unchanged. |
+| Replace an existing slot on one object | `replaceMaterial(o,m,slot:0)` preserves shared mesh data. |
+| Edit a copy of an existing finish | `m=uniqueMaterial(o)`, then `setInput` on an unlinked shader input. |
+| Load a texture | Use `tex(path,srgb)` for color and `tex(path,linear)` for data. Set displacement and scale separately. |
+
+Paint a mask into a point color attribute and pass its name to `procedural`. Review reflections in a render.
+
+## Animation and review
+
+- Browse `asdblend api --category animation --examples`. Key lens on `cam.data`. Blender can reuse keys within 0.01 frame. `clearKeys` includes endpoints at Blender precision. Check bindings before passing `slot:owner.animation_data.action_slot` for a [shared action](production.md).
+- `bbox` returns evaluated vertex bounds in world Blender units by default. `centerOf` returns the bounds midpoint. Test occlusion separately from `project` and `screenBounds`.
+- For a fixed pose, fit reference pixels with landmarks and `alignCamera`. Verify residual error and a matching render.
+- For a small sequence use `render(out:"fresh/",frames:[1,11],size:(24,16),samples:1)` within Blender’s frame limits. Use new destinations unless overwrite is authorized. Check `asdblend doctor --devices --json` before selecting a GPU.

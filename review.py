@@ -255,6 +255,128 @@ def _review_tile(scene,name,requested,time,options,tmp,before,added,index):
         return tile,report
 
 
+# Keep Blender mixdown and FFmpeg trim boundaries on the same sample clock.
+_mix_rate = 48_000
+
+
+def _mix_movie_audio(scene,frames,path):
+    if frames[0]<scene.frame_start or frames[-1]>scene.frame_end:
+        raise ValueError('Audio frames must be inside the scene range')
+    editor = scene.sequence_editor
+    if not editor or not any(strip.type=='SOUND' for strip in editor.strips_all):
+        raise ValueError('Expected sequencer sound strips for --audio')
+    with _settings(scene,frame_start=frames[0],frame_end=frames[-1]):
+        result = _b.ops.sound.mixdown(filepath=str(path),container='WAV',codec='PCM',
+                                       format='S16',channels='STEREO',mixrate=_mix_rate)
+        if 'FINISHED' not in result:
+            raise RuntimeError('Audio mixdown failed')
+
+
+def _consecutive(frames):
+    return all(type(f)==int and f==frames[0]+i for i,f in enumerate(frames))
+
+
+def _movie_rate(fps):
+    from fractions import Fraction
+    # Blender stores fps_base as float32. Recover NTSC before rounding other rates.
+    rate = Fraction(round(fps*1.001)*1000,1001)
+    for limit in (1001,1_000_000):
+        if _math.isclose(float(rate),fps,rel_tol=1e-7):
+            break
+        rate = Fraction(fps).limit_denominator(limit)
+    if rate<=0:
+        raise ValueError('Invalid batch frame rate')
+    return rate
+
+
+def _movie_encoder():
+    import shutil
+    encoder = shutil.which('ffmpeg')
+    if not encoder:
+        raise ValueError('Movie review needs FFmpeg with libx264')
+    return encoder
+
+
+def _encode_movie(encoder,root,rate,length,audio=None,offset=0,aspect=(1,1),copyAudio=False):
+    import subprocess
+    from fractions import Fraction
+    cmd = [encoder,'-nostdin','-v','error','-threads','1','-framerate',str(rate),
+           '-start_number','0','-i','%08d.png']
+    if audio:
+        cmd += ['-i',str(audio),'-map','0:v:0','-map','1:a:0']
+    if copyAudio:
+        cmd += ['-c:a','copy']
+    elif audio:
+        # Align to video sample boundaries, including the padded last mixdown block.
+        count = round(_mix_rate*length/rate)
+        first = round(_mix_rate*offset/rate)
+        trim = (f'aresample={_mix_rate},atrim=start_sample={first},asetpts=PTS-STARTPTS,'
+                f'apad=whole_len={count},atrim=end_sample={count}')
+        cmd += ['-af',trim,'-c:a','aac']
+    sar = Fraction(aspect[0]/aspect[1]).limit_denominator(1000)
+    cmd += ['-filter_threads','1','-vf',f'pad=ceil(iw/2)*2:ceil(ih/2)*2,setsar={sar}:max=1000',
+            '-c:v','libx264','-threads','1','-preset','fast','-crf','17',
+            '-pix_fmt','yuv420p','-movflags','+faststart','review.mp4']
+    proc = subprocess.run(cmd,cwd=root,stderr=subprocess.PIPE)
+    if proc.returncode:
+        raise RuntimeError('Movie encode failed: '+proc.stderr.decode(errors='replace')[-2000:])
+    return root/'review.mp4'
+
+
+def _movie(options,output,specs,frames):
+    if len(specs)!=1 or not _consecutive(frames):
+        raise ValueError('Movies need one view and consecutive integer frames')
+    encoder = _movie_encoder()
+    scene,name,requested = specs[0]
+    profile = options.get('profile','look')
+    native = profile=='delivery'
+    samples = int(options['samples']) if 'samples' in options else (None if native else 1)
+    r = scene.render
+    rate = _movie_rate(r.fps/r.fps_base)
+    audio = bool(options.get('audio'))
+    with _active_scene(scene),_at_frames(scene),TemporaryDirectory(dir=output.parent) as folder:
+        root = Path(folder)
+        mix = root/'mix.wav' if audio else None
+        if mix:
+            _mix_movie_audio(scene,frames,mix)
+        with _movie_profile(scene,profile):
+            for i,f in enumerate(frames):
+                _set_time(scene,f)
+                cam = scene.objects[name] if name else scene.camera
+                if not cam or cam.type!='CAMERA':
+                    raise ValueError(f'No active camera at {f}')
+                with _resolution(scene,requested) as size:
+                    crop = _crop(cam,options,*size)
+                    if i==0:
+                        w,h = crop[2:]
+                    elif (w,h)!=crop[2:]:
+                        raise ValueError('Movie crop size changed. Use a fixed pixel region')
+                    _render_still(scene,cam,size,crop,root/f'{i:08d}.png',samples,native)
+        movie = _encode_movie(encoder,root,rate,len(frames),mix,aspect=(r.pixel_aspect_x,r.pixel_aspect_y))
+        _os.link(movie,output)
+        return dict(output=str(output),scene=scene.name,profile=profile,frames=len(frames),
+                    start=frames[0],end=frames[-1],fps=float(rate),audio=audio,size=[w+w%2,h+h%2])
+
+
+@_contextmanager
+def _movie_profile(scene,profile):
+    if profile!='motion':
+        yield
+        return
+    # One neutral surface per enabled view layer. Keep scene lighting and geometry.
+    from contextlib import ExitStack
+    clay = _b.data.materials.new('Motion preview')
+    try:
+        with ExitStack() as stack:
+            for layer in scene.view_layers:
+                stack.enter_context(_settings(layer,material_override=clay))
+            stack.enter_context(_settings(scene.render,use_motion_blur=False))
+            stack.enter_context(_settings(scene.cycles,max_bounces=0))
+            yield
+    finally:
+        _b.data.materials.remove(clay)
+
+
 def _review(options,checkpoint):
     import shutil
     output = Path(options['output'])
@@ -264,6 +386,8 @@ def _review(options,checkpoint):
     specs = _review_views(options)
     selection = options.get('frames',options.get('frame'))
     times = _frame_list(selection) if selection else [None]
+    if options.get("movie"):
+        return _movie(options,output,specs,times)
     tiles,views = [],[]
     # Keep existing view order. Render one scene at a time so differently
     # framed cameras each use their own projection and compositor.
@@ -296,9 +420,19 @@ def _render_job(options):
     scene = _scene_list(options.get('scene'))[0]
     def progress(number,time,path):
         print(f'{scene.name} frame {number} at {time:g} -> {path}',file=sys.__stderr__,flush=True)
+    overrides = {}
+    if 'sample-overrides' in options:
+        for part in options['sample-overrides'].split(','):
+            selection,sep,count = part.partition('=')
+            if not sep or not re.fullmatch('[1-9][0-9]*',count):
+                raise ValueError('Expected sample overrides like 1:3=4,60=12')
+            for frame in _frame_list(selection):
+                if frame in overrides:
+                    raise ValueError('Duplicate sample override frame')
+                overrides[frame] = int(count)
     return renderBatch(options['output'],_frame_list(options['frames']),options.get('revision','saved'),
                        scene=scene,camera=options.get('view'),size=_dimensions(scene,options.get('size')),
                        samples=int(options['samples']) if 'samples' in options else None,
                        depth=int(options.get('depth',16)),fps=int(options['fps']) if 'fps' in options else None,
                        resume=options.get('resume',False),repair=options.get('repair',False),
-                       progress=None if options.get('json') else progress)
+                       progress=None if options.get('json') else progress,overrides=overrides)

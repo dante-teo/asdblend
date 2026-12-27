@@ -1,3 +1,42 @@
-One statement per line. Use // comments outside py. Use fn f(x) { return x*2 }, for i in range(3) { print(i) }, if x { print(x) } else { print(0) }. Lists, tuples, indexing, attributes and calls use Python values. Use name:value for keywords. A bare object block sets attributes one per line. Assignment with a block builds a keyword call.
+# Writing .asdb
 
-Lengths mm cm m um follow current scale (NONE assumes meters). deg and rad yield radians. #RRGGBB yields linear RGBA. Register real groups with region(o,"tip",[0]) or pass weights from Python. o@tip and o@group("tip") return (object, weight dict).
+One statement per line. Use `//` comments outside Python. Names refer to real Python values. Assignments, indexing and attributes work across the two languages.
+
+| Intent | .asdb | Inside a Python block |
+| --- | --- | --- |
+| Named argument | `bevel(o,2cm,segments:4)` | `bevel(o,0.02,segments=4)` at unit scale |
+| Angles | `90deg` | `math.radians(90)` after importing math |
+| Define a function | `fn twice(x) { return x*2 }` | `def twice(x): return x*2` |
+| Repeat | `for i in range(3) { print(i) }` | `for i in range(3): print(i)` |
+
+A bare object block sets attributes, one per line. Assignment with a block builds a keyword call. Use `if x { print(x) } else { print(0) }` for branching.
+
+## Mix in Python
+
+```text
+o=lookup("Cube")
+py {
+    import bpy
+    def report(obj):
+        print(obj.name, len(obj.data.vertices), flush=True)
+}
+report(o)
+```
+
+Use a standalone block. Assign results inside it. For a sibling module, use `from tools_local import adjust` inside the block and call `adjust(o,amount:1mm)` outside. Run via `asdblend run` for sibling imports. A program containing only Python blocks skips the helper library. See [import tracking](production.md).
+
+## Units and masks
+
+Lengths `mm`, `cm`, `m` and `um` follow scene scale. NONE assumes meters. Angles in `deg` and `rad` yield radians. A color like `#e89857` yields linear RGBA.
+
+```text
+o=lookup("Cube")
+region(o,"tip",[0])
+mask=o@tip
+py {
+    obj,weights=mask
+    assert obj == o and weights[0] == 1
+}
+```
+
+Use `o@group("tip")` for a group named by a string. Reacquire the mask after changing group weights.

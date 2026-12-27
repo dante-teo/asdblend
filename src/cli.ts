@@ -3,6 +3,7 @@ import { compileEdit, session, printReport, type Options } from "./session.js";
 import { compile } from "./compiler.js";
 import { api } from "./api.js";
 import { watch } from "./watch.js";
+import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { spawn, spawnSync } from "node:child_process";
@@ -30,16 +31,21 @@ exec source.asdb|- [--component name] [--explain] [--atomic] [--no-lib] [--start
   [--preview new.png] [--object name --fields keys,origin] [--output new.blend] [--stop]
 watch source.asdb [--start [--input base.blend]] [--component name] [--explain] [--stop]
   [--import-root DIR | --no-imports] (default: track local Python imports next to the entry)
-  [--preview new.png --views names --size N|WxH] (atomic edits, numbered PNGs, Ctrl-C to end)
+  [--preview new.png --views names --size N|WxH] (atomic edits, numbered previews, Ctrl-C to end)
 inspect [file.blend] [--scene name] [--find glob] [--object name | --camera] [--frame N] [--fields a,b]
   [--changed] [--shared] [--at x,y] [--region x,y,w,h] [--dependents name] [--landmarks names] [--components]
 preview [file.blend] [--object name | --region x,y,w,h] [--padding 10%] [--views names] [--columns N]
+  --movie --frames 1:60 [--profile motion|look|delivery] [--audio] -o new.mp4 (also exec/watch --preview)
 compare [file.blend] (--reference image | --before checkpoint) [--mode sheet|side|overlay|diff] [--opacity 0.5]
   preview and compare accept --view camera --frame N --size N|WxH|native --samples N --output new.png
   [--scene name | --scenes a,b] [--frames 1,1.5,3:6] [--sizes WxH,WxH] [--scene-settings]
   Omit file.blend to use a local session. Add --session name or --json to session commands.
 render file.blend --output DIR --frames 1:60 [--scene name] [--view camera] [--fps N]
   [--size N|WxH|native] [--samples N] [--depth 8|16] [--revision key] [--resume [--repair]]
+  [--sample-overrides 1:3=4,60=12]
+bundle source.asdb --output DIR [--input base.blend] [--include asset]... [--import-root DIR]
+bundle DIR --verify
+handoff DIR --frames 1:60 --output edit.json [--splice 55=DIR] [--movie] [--sound mix.wav | --sound track.m4a --copy-audio]
 api [name] [--search text] [--category name] [--examples] [--json]
 check source.asdb
 compile source.asdb [-o file.py] (default stdout)
@@ -58,6 +64,18 @@ function project(file: string) {
   if (!file.endsWith(".blend") || !existsSync(file))
     throw Error("Expected existing input .blend");
   return resolve(file);
+}
+function projectRoot(directory: string, entry: string, message: string) {
+  const root = realpathSync(directory);
+  const child = relative(root, realpathSync(entry));
+  if (
+    root === dirname(root) ||
+    !statSync(root).isDirectory() ||
+    isAbsolute(child) ||
+    child.split(sep)[0] === ".."
+  )
+    throw Error(message);
+  return root;
 }
 function destination(path: string, suffix: string) {
   if (!path.endsWith(suffix))
@@ -157,16 +175,25 @@ async function main() {
   const str = { type: "string" } as const,
     bool = { type: "boolean" } as const;
   const {
-    values: v,
+    values: { include, ...v },
     positionals: [cmd, file, ...extra],
   } = parseArgs({
     allowPositionals: true,
     options: {
       help: bool,
+      include: { type: "string", multiple: true },
+      verify: bool,
+      "sample-overrides": str,
+      splice: str,
+      sound: str,
+      "copy-audio": bool,
       session: str,
       start: bool,
       stop: bool,
       preview: str,
+      movie: bool,
+      audio: bool,
+      profile: str,
       component: str,
       explain: bool,
       atomic: bool,
@@ -222,6 +249,8 @@ async function main() {
     },
   });
   if (v.version) return console.log(version);
+  if (include && (cmd !== "bundle" || v.verify))
+    throw Error("--include requires a bundle build");
   for (const [key, value] of Object.entries(v))
     if (value === "") throw Error("Empty --" + key);
   if (v.help || !cmd) return console.log(help);
@@ -270,6 +299,72 @@ async function main() {
     throw Error("Expected size N or WxH or native");
   if (v.frame && !/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(v.frame))
     throw Error("Expected a frame number");
+  if ((cmd === "bundle" || cmd === "handoff") && v.o) {
+    if (v.output) throw Error("Choose one output path");
+    v.output = v.o;
+    delete v.o;
+  }
+  if (cmd === "bundle") {
+    if (!file || extra.length) throw Error(help);
+    if (v.verify) {
+      allowed(v, "verify", "blender");
+      return printReport(blender, undefined, cmd, {
+        ...v,
+        output: resolve(file),
+      });
+    }
+    allowed(v, "output", "input", "import-root", "blender", "no-lib");
+    if (!v.output || !file.endsWith(".asdb")) throw Error(help);
+    fresh(v.output);
+    const entry = realpathSync(file);
+    const root = projectRoot(
+      v["import-root"] ?? dirname(entry),
+      entry,
+      "Expected a project root containing the entry",
+    );
+    const source = readFileSync(entry);
+    const input = v.input && realpathSync(project(v.input));
+    return printReport(
+      blender,
+      input,
+      cmd,
+      {
+        ...v,
+        input,
+        "import-root": root,
+        output: resolve(v.output),
+        reload: true,
+      },
+      {
+        ...compileEdit(entry, source.toString("utf8"), v),
+        version,
+        entryHash: createHash("sha256").update(source).digest("hex"),
+        includes: include ?? [],
+      },
+    );
+  }
+  if (cmd === "handoff") {
+    allowed(
+      v,
+      "output",
+      "frames",
+      "movie",
+      "splice",
+      "sound",
+      "copy-audio",
+      "blender",
+    );
+    if (v["copy-audio"] && (!v.sound || !v.movie))
+      throw Error("--copy-audio requires --movie and --sound");
+    if (!file || extra.length || !v.output || !v.frames) throw Error(help);
+    v.output = destination(v.output, ".json");
+    if (v.movie) fresh(v.output.slice(0, -5) + ".mp4");
+    if (v.sound) {
+      if (!statSync(v.sound).isFile()) throw Error("Expected an audio file");
+      v.sound = resolve(v.sound);
+    }
+    return printReport(blender, undefined, cmd, { ...v, batch: resolve(file) });
+  }
   if (cmd === "render") {
     allowed(
       v,
@@ -284,6 +379,7 @@ async function main() {
       "revision",
       "resume",
       "repair",
+      "sample-overrides",
       "blender",
     );
     if (!file || extra.length || !v.frames || !v.output) throw Error(help);
@@ -296,6 +392,9 @@ async function main() {
     return printReport(blender, project(file), cmd, v);
   }
   const views = [
+    "movie",
+    "audio",
+    "profile",
     "view",
     "views",
     "scene",
@@ -312,6 +411,22 @@ async function main() {
   ];
   const comparison = ["reference", "before", "mode", "opacity"];
   function review(compare: boolean) {
+    if (v.movie) {
+      if (compare || !v.frames || v.columns || v.scenes || v.sizes || v.views)
+        throw Error(
+          "Movie preview requires --frames and one view without comparisons or columns",
+        );
+      if (
+        v.profile &&
+        (!["motion", "look", "delivery"].includes(v.profile) ||
+          v["scene-settings"])
+      )
+        throw Error(
+          "Choose one --profile motion|look|delivery or --scene-settings",
+        );
+      if (v["scene-settings"]) v.profile = "delivery";
+    } else if (v.audio || v.profile)
+      throw Error("--audio and --profile require --movie");
     if (
       (v.view && v.views) ||
       (v.object && v.region) ||
@@ -358,6 +473,7 @@ async function main() {
         v.reference = resolve(v.reference);
       }
     }
+    return v.movie ? ".mp4" : ".png";
   }
   if (cmd === "exec" || cmd === "watch") {
     allowed(
@@ -382,8 +498,8 @@ async function main() {
     if ((v.fields && !v.object) || (v.object && !v.fields && !v.preview))
       throw Error("Use --object with --fields or --preview");
     if (v.preview) {
-      review(comparison.some((k) => k in v));
-      v.preview = destination(v.preview, ".png");
+      const ext = review(comparison.some((k) => k in v));
+      v.preview = destination(v.preview, ext);
     }
     if (
       extra.length ||
@@ -392,18 +508,11 @@ async function main() {
       throw Error(help);
     if (v["import-root"]) {
       if (v["no-imports"]) throw Error("Choose --import-root or --no-imports");
-      const root = realpathSync(v["import-root"]);
-      const child = relative(root, realpathSync(file === "-" ? "." : file));
-      if (
-        root === dirname(root) ||
-        !statSync(root).isDirectory() ||
-        isAbsolute(child) ||
-        child.split(sep)[0] === ".."
-      )
-        throw Error(
-          "Expected a project import root containing the source file",
-        );
-      v["import-root"] = root;
+      v["import-root"] = projectRoot(
+        v["import-root"],
+        file === "-" ? "." : file,
+        "Expected a project import root containing the source file",
+      );
       if (cmd === "exec") v.reload = true;
     }
     if (cmd === "watch") {
@@ -464,10 +573,10 @@ async function main() {
           "o",
           ...(cmd === "compare" ? comparison : []),
         );
-        review(cmd === "compare");
+        const ext = review(cmd === "compare");
         v.output = destination(
-          v.output || v.o || cmd + "-" + Date.now() + ".png",
-          ".png",
+          v.output || v.o || cmd + "-" + Date.now() + ext,
+          ext,
         );
       }
       if (!file) return session(cmd, v, blender);

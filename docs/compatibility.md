@@ -2,11 +2,43 @@
 
 macOS arm64, Node 26.14.0, pnpm 11.28.13, Python 3.15.3 and Blender 5.3.1. Use PYTHON and BLENDER environment variables to override paths. Node package targets 22+. Other versions and platforms remain unverified. Target Python syntax shared by the build interpreter and Blender. Host Python is required for check and compile. No third-party runtime packages are needed for the shipped examples.
 
-- pnpm test checks deterministic emission, syntax diagnostics, shared scope and identity, imports, scene scales, selectors, project copies, UVs, shape keys, curves, texture links, failed execution mapping and CLI behavior. The no-library test executes generated Python directly with Blender, then reads render pixels and reopens the saved scene.
-- pnpm bench compares 27 paired scripts in a single Blender process. See [measurements](benchmarks.md).
-- pnpm bench:character compares five edits to an identical saved scene with the tagged v0.3.0 and current runtimes. See [character benchmark](character-benchmark.md).
-- pnpm bench:workflow runs the [five-edit comparison](workflow-benchmark.md) using the v0.2.1 Git tag or ASDBLEND_BASELINE. It writes docs/workflow-benchmark.md only after all checks pass. Use [live agent trials](agent-benchmark.md) to include model usage.
-- sh tests/install.sh builds the release archive, extracts it into a temporary directory, runs a sphere script, the portrait with a live preview, the courier with posed rig inspection and the compass with a two-scene preview and resumed render. It rejects packaged Python bytecode and checks local Codex skill discovery and installation using `pnpm dlx skills`. Registry access may be needed. No publication performed.
+## Choose a version
+
+Run `asdblend --version` and `asdblend doctor`. When working from source, run `pnpm build` and use `./dist/cli.js` for every command in the same session. A global installation can point to an older build.
+
+| Starting with | What you can do | What you need |
+| --- | --- | --- |
+| 0.5 | [Review multiple scenes and resume PNG renders](production.md) | Keep the batch manifest and hidden receipts alongside the frames. |
+| 0.6 | [Direct cameras and preview motion](cinema.md) | MP4 needs FFmpeg with libx264. A sequencer mix also needs an AAC encoder. |
+| 0.7 | [Build product sets and editable artwork](products.md) | The vanity example uses Blender’s SVG curve importer. |
+| 0.8 | [Check a shot, bundle a project and hand off frames](reliability.md) | JSON handoff works without FFmpeg. Copying approved AAC into an MP4 also requires ffprobe. |
+
+## Verification results
+
+The 0.8.0 checkout passed the following checks on the environment above. [Reproduce the verification](#reproduce-the-verification) from the repository root.
+
+| Check | Observed result |
+| --- | --- |
+| `pnpm test` | 79 passed, zero skipped. Includes the README and skill recipes in fresh Blender scenes. |
+| [Paired scripts](benchmarks.md) | 32 matching probes in one Blender process. |
+| [Character revisions](character-benchmark.md) | 30 scripted edits completed across the current and 0.3.0 runtimes. |
+| [Portrait workflow](workflow-benchmark.md) | Three rounds per implementation. The worst mean absolute frame error for 0.8.0 was 0.0000017 against a limit of 0.001. |
+| [Production outro](outro-benchmark.md) · optional local fixture | 118 existing helper signatures preserved. Camera values matched at 541 times and five 54×96 renders matched pixel for pixel. All 271 frames were reused on resume and 213 AAC packets matched. |
+| `sh tests/install.sh` | Ran the packaged CLI outside the checkout and verified the installed Codex skill and all its Markdown references against the archive and source. |
+
+The production fixture stays private. The [studio walkthrough](reliability.md#reproduce-the-studio-example) exercises packaging, shot checks and delivery using only files in the checkout. For model usage and retries, see [live agent trials](agent-benchmark.md).
+
+## Reliability coverage
+
+The [animation checks](../tests/reliability.mjs) cover evaluated triangle clearance, shadow-only blockers, camera clipping, optical depth, sampled motion, holds and packed sequencer strips. The [delivery checks](../tests/delivery.mjs) observe Cycles samples during rendering, move and rebuild a bundle, check changed files, reject damaged frames and verify joins. Audio tests with FFmpeg and ffprobe check subrange timing, padding and exact AAC packet preservation. See [delivery limits](reliability.md) and the optional [retained-scene benchmark](outro-benchmark.md).
+
+## Set construction coverage
+
+The [product tests](../tests/products.mjs) check rotated grids and placement rays, remapped Shrinkwrap targets, independent material overrides, native text and SVG curves, animated shader inputs and wrapped UVs. The [example](products.md) is built and reopened with its native components and rendered at three points on the timeline at low resolution. The bundled Blender SVG importer is needed to run this example. The real asset benchmark is optional and kept separate from package installation.
+
+## Shot direction coverage
+
+The [shot recipes](cinema.md) and their skill counterparts run in Blender. Tests cover native easing, relative markers, a pole crossing, off-axis focus, retiming conflicts, independent moving targets and camera recovery after reopening a saved project. With FFmpeg (libx264) and ffprobe available, the suite decodes a movie, checks the onset of a synthetic sound in a subrange and verifies the picture rate and duration. The archive smoke test always builds the dolly and optionally encodes three frames. Movie review was exercised with FFmpeg 9.1 on macOS. See the opt-in [production benchmark](outro-benchmark.md).
 
 ## Boundaries
 
@@ -62,6 +94,9 @@ The CLI forwards the signal to Blender and sends SIGKILL if Blender is still run
 | Symptom | What to check |
 | --- | --- |
 | `inspect` or `api --search` prints older usage | Check `command -v asdblend` and compare `asdblend --help` with `./dist/cli.js --help` after `pnpm build`. |
+| Camera edit reports a key outside the replacement range | Check both endpoints for keys within 0.01 frame. Narrow the edit to protect them, or deliberately include them in the replacement. See [camera paths](cinema.md#pose-a-camera). |
+| Artwork looks different after loading a texture | Pass a path to `imagePlane` for an independent load. Passing an Image shares its existing color settings. See [product artwork](products.md). |
+| A blocker disappears but the subject is still hidden | `checkOcclusion` measures only the named blocker. Inspect `checkVisibility` and its per-frame `coverage` for other blockers and clipping. |
 | Progress appears only at the end | Check that `asdblend --help` lists `--stream`, pass it to `run`, use `print(..., flush=True)` and check whether the calling program buffers logs. See the [working example](workflows.md#follow-a-running-job). |
 | Key editing reports a shared action | Check whether the object and its data share an action. See [scoped animation edits](workflows.md#scoped-animation-edits). |
 | Doctor cannot find an executable | Set `PYTHON` and `BLENDER` to executable paths. For a single run, pass `--blender PATH`. |
@@ -73,9 +108,9 @@ The CLI forwards the signal to Blender and sends SIGKILL if Blender is still run
 
 ## Reproduce the verification
 
-Run these commands from the checkout. Install dependencies locally in each checkout so pnpm can verify them against the lockfile. The character comparison requires the `v0.3.0` tag. The workflow comparison uses `v0.2.1` unless you set `ASDBLEND_BASELINE` to a baseline CLI executable.
+Run from a source checkout with Git tags available. The character comparison requires the `v0.3.0` tag. The workflow comparison uses `v0.2.1` unless you set `ASDBLEND_BASELINE` to a baseline CLI executable.
 
-The integration tests use `python3` and `blender` on PATH. They run sequentially with one Blender render thread. The benchmarks rewrite [benchmarks.md](benchmarks.md), [character-benchmark.md](character-benchmark.md) and [workflow-benchmark.md](workflow-benchmark.md) with local measurements. Run them in a separate checkout if you need to preserve earlier timings. The installer normally builds a versioned archive in the project root. The subshell below removes its temporary archive on exit and leaves existing archives intact.
+If testing pending work in a separate copy, include both modified and new files and install dependencies there. The integration tests use `python3` and `blender` on PATH. They run sequentially with one Blender render thread. The benchmarks rewrite [benchmarks.md](benchmarks.md), [character-benchmark.md](character-benchmark.md) and [workflow-benchmark.md](workflow-benchmark.md) with local measurements. Run them in a separate checkout if you need to preserve earlier timings. The skill installer may need registry access. The installer normally builds a versioned archive in the project root. The subshell below removes its temporary archive on exit and leaves existing archives intact.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -90,6 +125,10 @@ pnpm bench:workflow
 )
 ```
 
-The Blender 5.3.1 run passed all 57 tests and 27 paired benchmark probes. All 30 scripted runs in the [character comparison](character-benchmark.md) completed, and the [portrait workflow](workflow-benchmark.md) passed three rounds with each implementation. The isolated install ran the packaged CLI outside the checkout and installed one Codex skill.
+Check the test summary for skipped cases. The movie tests require FFmpeg with libx264 and AAC encoding plus ffprobe. A successful run with those tests skipped leaves movie and audio behavior unverified.
+
+The private [outro comparison](outro-benchmark.md) is separate from the commands above. It needs the `v0.5.0` tag and the retained Blender project. Use `--proofs` for camera pixel comparisons and `--delivery` with the approved AAC file for the full resume and packet checks.
+
+To check that the API reference matches the runtime docstrings, run `node scripts/api.mjs` after building in a disposable copy and compare the generated `docs/api.md` with the original. The generator rewrites that file.
 
 Boundary tests check filled curves with nonzero input Z, fractional key removal, interpolation on nearby replacement keys and frame limits before any images are written. Regression tests cover live stdout and stderr delivery before exit, cancellation and closed pipes, camera action diagnostics and source mapping in both output modes, saved project inspection, scoped key edits, bounds and camera projection, material isolation, selected frames, selector precedence, embedded Python diagnostics, invalid key names without mesh changes, and image collisions including symlinks.

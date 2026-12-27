@@ -129,9 +129,9 @@ Load separate image with srgb or linear (Non-Color) interpretation. Return Image
 t=tex("base.png",srgb)
 ```
 
-## material(base=(.8,.8,.8,1), rough=.5, sss=0, ior=1.5, normal=None, disp=None, scale=1, metallic=0, coat=0)
+## material(base=(.8,.8,.8,1), rough=.5, sss=0, ior=1.5, normal=None, disp=None, scale=1, metallic=0, coat=0, transmission=0, anisotropy=0, alpha=1)
 
-New Principled Material. Linear RGBA base, scalar roughness, subsurface weight, IOR. Images accepted for base/rough, tangent normal and height disp (scale in BU, midpoint .5).
+New Principled Material. Linear RGBA base, scalar roughness, subsurface weight, IOR, transmission, anisotropy and separate opacity. Images accepted for base/rough, tangent normal and height disp (scale in BU, midpoint .5).
 
 ```text
 m=material(base:#884422)
@@ -170,9 +170,9 @@ camera((0,-5,2))
 render(out:"view.png")
 ```
 
-## renderBatch(out, frames, revision, scene=None, camera=None, size=None, samples=None, depth=16, fps=None, resume=False, repair=False, progress=None)
+## renderBatch(out, frames, revision, scene=None, camera=None, size=None, samples=None, depth=16, fps=None, resume=False, repair=False, progress=None, overrides=None)
 
-Render numbered PNGs in a dedicated directory with scene settings. Supply a revision string for in-memory edits and untracked assets. Size is (width,height) or native. Optional fps remaps time from scene start including the shutter interval. Resume verified files. Repair backs up files damaged in place and rejects replacements. Return frame lists.
+Render numbered PNGs in a dedicated directory with scene settings. Supply a revision string for in-memory edits and untracked assets. Size is (width,height) or native. Optional fps remaps time from scene start including the shutter interval. Set overrides to a mapping of output numbers to Cycles sample counts. Resume verified files. Repair backs up files damaged in place and rejects replacements. Return frame lists.
 
 ```text
 py { import bpy }
@@ -350,6 +350,135 @@ Check active camera continuity at ascending times. Report cuts and peak changes 
 travel=checkCamera([1,1.5,2],maxTurn:5deg)
 ```
 
+## beat(name, frame=None, scene=None)
+
+Set or read a unique ordinary timeline marker in a scene. Return its integer frame for relative timing. Refuse camera markers.
+
+```text
+end=beat("Landing",24)
+keys(lookup("Cube"),"location.z",[(end-6,1),(end,0)])
+```
+
+## animate(owner, path, values, ease='BEZIER', slot=None)
+
+Insert ordered (frame,value) pairs using Blender easing names, optionally with :IN, :OUT or :IN_OUT. Accept one name or a list per segment. Preserve unrelated keys and a preexisting final key's outgoing easing. Return owner.
+
+```text
+animate(lookup("Cube"),"location.z",[(1,2),(12,0),(20,1)],ease:["CUBIC:IN","BACK:OUT"])
+```
+
+## stagger(owners, path, values, delay=1, ease='BEZIER', variation=0, seed=0)
+
+Repeat an animation on distinct IDs with a frame delay and seeded fractional amplitude variation around the first value. Return start times.
+
+```text
+starts=stagger([sphere(),sphere()],"scale.z",[(1,1),(9,2)],delay:3,variation:.1)
+```
+
+## settle(start, end, value, amplitude, cycles=2, damping=5, step=1)
+
+Return (frame,value) pairs for a damped sine about a scalar, starting and landing exactly at value. Use integer times, positive integer cycles and linear interpolation.
+
+```text
+animate(lookup("Cube"),"location.z",settle(1,25,0,.2),ease:"LINEAR")
+```
+
+## retime(owners, start, end, offset=0, scale=1, markers=(), scene=None)
+
+Move keys in [start,end] by offset frames and scale time around start. Supply IDs or (ID,path) pairs, optionally named ordinary markers in one scene. Refuse collisions, reordered keys and actions shared outside the group. Return moved key and marker counts.
+
+```text
+o=lookup("Cube")
+animate(o,"location.z",[(1,0),(9,1)])
+result=retime([o],1,9,offset:2,scale:1.5)
+```
+
+## bakeCamera(cam, target, frames, focus='target')
+
+Replace aim and manual DOF keys in an increasing sample range on a free Euler perspective camera. Target and focus accept objects, names, XYZ or (scene,frame) callbacks. Focus defaults to aim, None preserves DOF. Reject nearby keys outside the replacement interval. Return camera.
+
+```text
+c=lookup("Camera")
+bakeCamera(c,lookup("Cube"),range(1,11))
+```
+
+## cameraPath(cam, poses, focus='target', ease='BEZIER', step=1, constantSpeed=False, aim=None)
+
+Key (integer frame, world XYZ, aim XYZ or moving subject, lens mm) poses. Bake aim and focus every step including endpoints. Optional arc-length travel ignores interior position times. Reject nearby keys outside the replacement interval. Return the editable aim Empty, reusable for revisions.
+
+```text
+c=camera((0,-4,1))
+goal=cameraPath(c,[(1,(0,-4,1),(0,0,0),45),(9,(1,-3,1),(0,0,1),50)])
+```
+
+## composeCamera(cam, obj, anchor=(.5,.5), width=.8, recursive=False)
+
+Translate a free perspective camera at fixed orientation and lens. Center evaluated projected bounds at normalized bottom-left anchor with given frame width fraction. Reject depth clipping. Return camera.
+
+```text
+c=lookup("Camera")
+composeCamera(c,lookup("Cube"),anchor:(.5,.6),width:.4)
+```
+
+## checkClearance(a, b, frames, minimum=.001, scenes=None, recursive=False, raiseOnFail=True)
+
+Check minimum gap in BU between evaluated triangle surfaces. Intersections give zero. Does not classify containment, hair or instances. Prefer small collision proxies. Return checkTimeline report.
+
+```text
+tool=move(box(.5,.5,.5),(2,0,0))
+gap=checkClearance("Cube",tool,[1,2],minimum:.1)
+```
+
+## checkVisibility(obj, frames, minimum=.95, grid=12, camera=None, scenes=None, recursive=False, raiseOnFail=True)
+
+Estimate visible fraction of a projected surface by grid rays. Count clipping and nearer geometry as hidden. Skip render-disabled objects and Cycles camera exclusions. Return a timeline report with coverage and blocker counts. No opacity or shading.
+
+```text
+visible=checkVisibility("Cube",[1],grid:8)
+```
+
+## checkOcclusion(obj, blocker, frames, maximum=0, grid=12, camera=None, scenes=None, recursive=False, raiseOnFail=True)
+
+Estimate the fraction of subject silhouette samples blocked by one evaluated surface. Hidden blockers contribute zero. Ignore other geometry and offscreen obstruction. Return a timeline report with coverage.
+
+```text
+side=move(box(.2,.2,.2),(3,0,0))
+occlusion=checkOcclusion("Cube",side,[1])
+```
+
+## checkFocus(subject, frames, tolerance=.01, camera=None, scenes=None, raiseOnFail=True, maxBlurPixels=None)
+
+Check subject depth error in BU with DOF on. If maxBlurPixels is supplied, instead bound the approximate thin-lens blur diameter in output pixels for perspective cameras.
+
+```text
+c=focusOn(lookup("Camera"),lookup("Cube"))
+focus=checkFocus("Cube",[1])
+```
+
+## checkMotion(subject, frames, maxSpeed=None, maxAcceleration=None, maxJerk=None, scenes=None, raiseOnFail=True)
+
+Report peak finite differences of a world point or object origin in BU per frame, per frame squared and cubed at ascending times. Optional upper limits.
+
+```text
+report=checkMotion("Cube",[1,2,3,4],maxAcceleration:.1)
+```
+
+## checkScreenMotion(subject, frames, maxPixels=None, maxAcceleration=None, maxJerk=None, camera=None, scenes=None, raiseOnFail=True)
+
+Check projected point speed, acceleration and jerk in pixels per frame and higher differences, including lens and camera motion. Return peaks and exceeded limits.
+
+```text
+report=checkScreenMotion("Cube",[1,2],maxPixels:1)
+```
+
+## checkHold(subject, frames, maxPixels=1, camera=None, scenes=None, raiseOnFail=True)
+
+Bound total projected displacement of a point from its first position in output pixels. Return peak drift per sampled sequence.
+
+```text
+report=checkHold("Cube",[1,2,3],maxPixels:1)
+```
+
 ## uniqueMaterial(obj, slot=0)
 
 Copy material at slot index into an object-linked override, preserving shared mesh and other users. Return new Material.
@@ -469,6 +598,22 @@ Enable face smoothing on single-user Mesh. Return Object.
 
 ```text
 smooth(cylinder(1,2))
+```
+
+## sound(path, at=1, channel=None, volume=1, trim=0, duration=None, fadeIn=0, fadeOut=0, name=None, pack=False, scene=None)
+
+Create a native sequencer Sound strip at an integer frame with optional source trim, duration and linear volume fades in frames. Pick a free channel unless supplied. Return strip.
+
+```text
+cue=sound("tap.wav",at:8,volume:.8,pack:True)
+```
+
+## packAssets()
+
+Pack local file-backed single images, fonts and sounds into the current project. Preflight missing paths. Return newly packed type, name and byte counts. Does not save.
+
+```text
+packed=packAssets()
 ```
 
 ## missingAssets()
@@ -815,6 +960,123 @@ Link a copy of an Object in the specified or current collection. Share object da
 
 ```text
 copy=duplicate(lookup("Cube"),linked:False)
+```
+
+## assembly(name, parts, pivot=(0,0,0), collection=None)
+
+Group independent roots under an editable Empty at a world point or object origin, preserving world transforms. Return the Empty.
+
+```text
+base=box(.5,.5,.1)
+top=move(cylinder(.15,.2),(0,0,.15))
+kit=assembly("Kit",[base,top])
+```
+
+## anchor(obj, name, at=None)
+
+Create a named Empty at a local XYZ attachment point, or retrieve it by name among direct children. Return the Empty.
+
+```text
+kit=assembly("Case",[box(.2,.2,.1)])
+lid=anchor(kit,"hinge",(0,.1,.05))
+```
+
+## variant(root, at=None, materials=None, linked=True, name=None, collection=None)
+
+Copy a hierarchy to a world point, remapping internal parents and direct modifier or constraint object references. Override slots by original material name or ID. Data stays linked by default. Actions remain shared. Return the new root.
+
+```text
+kit=assembly("Kit",[box(.2,.2,.1)])
+other=variant(kit,at:(1,0,0))
+```
+
+## place(obj, on, face='top', gap=0, at=None, anchor=None, surface=True)
+
+Translate a hierarchy to a support face in the target's rotated axes. Center a ray on the target or world at. Use a named local anchor instead, or surface:False for bounds. Gap in BU. Return obj.
+
+```text
+table=box(3,2,.1)
+o=place(sphere(.2),table,gap:1mm)
+```
+
+## arrange(objects, inside, columns=None, gap=0, padding=0, above=False)
+
+Pack hierarchy bounds into a centered row-major grid in the container's rotated XY axes. Use its lowest Z as the floor, or above:True for its top. Fit all bounds before moving. Return roots in input order.
+
+```text
+tray=box(2,1,.2)
+parts=arrange([sphere(.15),box(.3,.4,.1)],tray,gap:.05,above:True)
+```
+
+## layer(mat, overlay=None, mask=.5, **surface)
+
+Mix another shader over the active material surface. Supply a shader node in this tree or Principled keywords such as base and rough. Use a scalar mask or output socket. Return the Mix Shader node.
+
+```text
+m=material(#826a47,metallic:1)
+mixNode=layer(m,mask:.3,rough:.5,transmission:.8)
+```
+
+## animateInput(source, name, values, ease='BEZIER', slot=None)
+
+Key an unlinked numeric or color input on a node, or a material's unique Principled shader. Return the node.
+
+```text
+m=material()
+animateInput(m,"Roughness",[(1,.9),(13,.15)],ease:"SINE:IN_OUT")
+```
+
+## mapping(texture, coordinates='UV', scale=(1,1,1), offset=(0,0,0), rotation=(0,0,0), uv=None)
+
+Connect a Mapping node to a free texture Vector input. Choose a Texture Coordinate output or named UV layer. Return Mapping.
+
+```text
+m=material()
+n=node(m,"ShaderNodeTexNoise")
+mapping(n,"Generated",scale:(2,2,1))
+```
+
+## microSurface(mat, grain, depth, strength=.25, shader=None)
+
+Add object-coordinate noise at local grain scale and bump depth in BU to a free Principled Normal input. Return Bump.
+
+```text
+m=material(#e5c5a9)
+b=microSurface(m,.6mm,.02mm)
+```
+
+## text(body, size=1, font=None, align='CENTER', vertical='CENTER', tracking=0, spacing=1, extrude=0, name='Text', collection=None)
+
+Create editable XY text facing +Z. Accept a font path or VectorFont, alignment, extra character spacing and line spacing. Size and extrusion in local BU. Return Object.
+
+```text
+label=text("NORTH",size:.04,tracking:.15)
+```
+
+## imagePlane(image, width=1, height=None, alpha=True, name='Artwork', collection=None)
+
+Create a centered, UV-mapped XY image facing +Z with a Principled material. Load a file independently or reuse a supplied Image with its color settings. Height defaults to the image aspect. Return Object.
+
+```text
+py { import bpy }
+panel=imagePlane(bpy.data.images.new("Test",8,4),width:.5)
+```
+
+## svg(path, width=None, name='Artwork', collection=None)
+
+Import a trusted SVG with Blender's SVG curve importer. Center editable paths under an Empty and optionally fit world width. Return root.
+
+```text
+art=svg("examples/seal.svg",width:.4)
+```
+
+## decal(on, artwork, face='front', offset=.0001, wrap=False, at=None, subdivisions=None)
+
+Mount free planar XY artwork on a target face and parent it. Optional native projection onto a mesh for curved surfaces. World at sets the lateral center. Return artwork.
+
+```text
+body=cylinder(.5,1)
+label=decal(body,text("A",size:.2),wrap:True)
 ```
 
 ## instances(obj, roots, align=None, scale=1, seed=0, name='Instances', collection=None)

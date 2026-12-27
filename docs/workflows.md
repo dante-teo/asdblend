@@ -2,7 +2,7 @@
 
 ## Inspect, edit and verify a copy
 
-Run these commands from the checkout after the [source setup](../README.md#first-run-from-source). Use a directory with fresh output names. The [drawer example](../examples/drawer.asdb) starts from Blender’s factory scene. It parents a cylinder to the animated Cube and keys the camera lens.
+Run these commands from the checkout after the [source setup](../README.md#get-started). Use a directory with fresh output names. The [drawer example](../examples/drawer.asdb) starts from Blender’s factory scene. It parents a cylinder to the animated Cube and keys the camera lens.
 
 ```sh
 ./dist/cli.js run examples/drawer.asdb --threads 1 --output drawer.blend

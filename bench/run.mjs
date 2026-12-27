@@ -322,6 +322,89 @@ finally:s.frame_set(old[0],subframe=old[1])
 assert gap<=.001`,
     "(gap,s.frame_current_final,o.location.x)",
   ],
+  [
+    "Timed bounce",
+    'land=beat("Land",9)\nanimate(o,"location.z",[(1,1),(land,0),(17,1)],ease:["QUAD:IN","CUBIC:OUT"])',
+    `s.timeline_markers.new('Land',frame=9)
+for f,v in [(1,1),(9,0),(17,1)]:
+ o.location.z=v
+ o.keyframe_insert(data_path='location',index=2,frame=f)
+ad=o.animation_data
+c=ad.action.layers[0].strips[0].channelbag(ad.action_slot).fcurves[0]
+for k,mode,direction in zip(c.keyframe_points,['QUAD','CUBIC'],['EASE_IN','EASE_OUT']):
+ k.interpolation=mode
+ k.easing=direction
+c.update()`,
+    "(s.timeline_markers['Land'].frame,[(s.frame_set(f),o.location.z) for f in (1,5,9,13,17)])",
+  ],
+  [
+    "Linked kit",
+    `assign(o,material())
+kit=assembly("Kit",[o])
+p=anchor(kit,"Seat",(0,0,1))
+second=variant(kit,at:(2,0,0))
+out=anchor(second,"Seat")`,
+    `o.data.materials.append(bpy.data.materials.new('Body'))
+def empty(name):
+ a=bpy.data.objects.new(name,None)
+ s.collection.objects.link(a)
+ return a
+kit=empty('Kit')
+o.parent=kit
+p=empty('Seat')
+p.parent=kit
+p.location.z=1
+second=empty('Kit')
+second.location.x=2
+for obj in kit.children:
+ a=obj.copy()
+ s.collection.objects.link(a)
+ a.parent=second
+ if obj==p:out=a
+bpy.context.view_layer.update()`,
+    "(tuple(out.matrix_world.translation),len(second.children),[v.data==o.data for v in second.children if v.type=='MESH'])",
+  ],
+  [
+    "Frost reveal",
+    `m=material(rough:.7,transmission:.6)
+assign(o,m)
+animateInput(m,"Roughness",[(1,.7),(10,.2)])`,
+    `m=bpy.data.materials.new('Frost')
+o.data.materials.append(m)
+inputs=m.node_tree.nodes['Principled BSDF'].inputs
+inputs['Transmission Weight'].default_value=.6
+for f,v in [(1,.7),(10,.2)]:
+ inputs['Roughness'].default_value=v
+ inputs['Roughness'].keyframe_insert(data_path='default_value',frame=f)`,
+    "[(s.frame_set(f),m.node_tree.nodes['Principled BSDF'].inputs['Roughness'].default_value,m.node_tree.nodes['Principled BSDF'].inputs['Transmission Weight'].default_value) for f in (1,4,7,10)]",
+  ],
+  [
+    "Screen hold",
+    `drift=checkHold(o,range(1,12),maxPixels:500)["peaks"]["displacement"]["value"]`,
+    `from bpy_extras.object_utils import world_to_camera_view
+from mathutils import Vector
+r=s.render
+points=[]
+for f in range(1,12):
+ s.frame_set(f)
+ v=world_to_camera_view(s,s.camera,o.matrix_world.translation)
+ points.append(Vector((v.x*r.resolution_x,(1-v.y)*r.resolution_y)))
+s.frame_set(1)
+drift=max((p-points[0]).length for p in points)
+assert drift<=500`,
+    "(drift,s.frame_current)",
+  ],
+  [
+    "Sound cue",
+    `out=sound("tap.wav",at:5,channel:2,volume:.75,trim:1,duration:12,pack:True)`,
+    `import os
+editor=s.sequence_editor_create()
+out=editor.strips.new_sound("tap.wav",os.path.abspath("tap.wav"),2,4)
+out.left_handle,out.right_handle=5,17
+out.volume=.75
+out.sound.pack()`,
+    "(out.type,out.channel,out.content_start,out.left_handle,out.right_handle,out.volume,out.sound.packed_file.size)",
+  ],
 ];
 const data = cases.map(([name, src, py, probe]) => {
   const start = performance.now(),
@@ -379,7 +462,7 @@ ${rows.map((r) => r.join(" | ")).join("\n")}
 
 One pass, warm Blender process. Times include Python script compilation and helper definitions, exclude Blender startup, fixture reset and probes. Order and caches affect timings. No speed inference. ASCII sources. Inline tokens are dedented block bodies already included in DSL totals.
 
-Shared implementation cost is ${tokens(read("runtime.py"))} tokens of runtime, bundled in every mixed example, plus ${tokens(["compiler", "native", "cli", "session", "api", "watch"].map((n) => read("src/" + n + ".ts")).join("\n"))} tokens of TypeScript tooling. The optional session, review and inspection code is excluded from standalone scripts. See the [five-edit workflow](workflow-benchmark.md) for repeated edits. Python uses direct bpy without that library. Local imported module is identical and excluded on both sides. Cold Region authoring with SKILL.md (${skill}) and api displace (${api}) totals ${skill + api + rows[4][2]} tokens vs ${rows[4][1]} Python assuming bpy knowledge. Savings depend on reuse. Reproduce with pnpm bench.
+Shared implementation cost is ${tokens(read("runtime.py"))} tokens of runtime, bundled in every mixed example, plus ${tokens(["compiler", "native", "cli", "session", "api", "watch"].map((n) => read("src/" + n + ".ts")).join("\n"))} tokens of TypeScript tooling. The optional session, review, delivery and inspection code is excluded from standalone scripts. See the [five-edit workflow](workflow-benchmark.md) for repeated edits. Python uses direct bpy without that library. Local imported module is identical and excluded on both sides. Cold Region authoring with SKILL.md (${skill}) and api displace (${api}) totals ${skill + api + rows[4][2]} tokens vs ${rows[4][1]} Python assuming bpy knowledge. Savings depend on reuse. Reproduce with pnpm bench.
 `,
   );
 } finally {

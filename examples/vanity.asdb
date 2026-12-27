@@ -1,0 +1,44 @@
+// Fictional studio. All geometry and animation are generated at build time.
+py {
+    import bpy, vanity
+    s=bpy.context.scene
+    bpy.data.objects.remove(bpy.data.objects['Cube'],do_unlink=True)
+    bpy.data.objects.remove(bpy.data.objects['Light'],do_unlink=True)
+    s.frame_start,s.frame_end=1,271
+    s.render.engine='CYCLES'
+    s.render.resolution_x,s.render.resolution_y=90,160
+    s.render.resolution_percentage=100
+    s.render.fps=60
+    s.cycles.samples=5
+    s.cycles.device='CPU'
+    s.cycles.use_denoising=True
+    s.cycles.use_animated_seed=False
+    s.world.node_tree.nodes['Background'].inputs[0].default_value=(.145,.14,.155,1)
+    s.view_settings.look='AgX - Medium High Contrast'
+    drawer,flowers=vanity.studio()
+}
+shut=beat("Shut",54)
+reveal=beat("Reveal",160)
+animate(drawer,"location.y",[(1,-1.08),(20,-1.04),(shut,0)],ease:["SINE:IN","CUBIC:IN_OUT"])
+cam=lookup("Camera")
+cam.data.dof.aperture_fstop=6
+aim=cameraPath(cam,[
+    (1,(-.92,-2.13,2.22),(-.26,-1.31,.75),43),
+    (23,(-.42,-2.56,1.91),(-.08,-1.22,.76),39),
+    (41,(.24,-2.75,1.54),(.16,-.83,.99),40),
+    (shut,(.69,-2.56,1.47),(.6,-.58,1.155),42),
+    (73,(1.35,-2.14,1.69),(1.13,-.1,1.55),48),
+    (94,(1.89,-1.66,2.13),(1.17,-.06,2.15),52),
+    (112,(1.59,-2.17,2.34),(.99,-.04,2.23),48),
+    (140,(.59,-4.6,2.56),(.09,.25,2.47),47),
+    (181,(.08,-6.32,2.48),(0,.2,2.32),49),
+    (219,(.03,-6.8,2.33),(0,.18,2.22),50),
+    (271,(0,-6.85,2.31),(0,.18,2.21),50)
+])
+py {
+    assert len(flowers)==7 and len(drawer.children_recursive)>55
+    print("Shot objects",len(s.objects))
+    s.frame_set(1)
+}
+checkFraming("LUMA",range(reveal,272,4),margin:1)
+checkCamera(range(1,272),maxTurn:6deg)

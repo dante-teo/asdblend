@@ -1,0 +1,37 @@
+// Build in an empty scene. Only motion samples are supplied by the fixture.
+cream=material((.81,.66,.45,1))
+bronze=material((.45,.23,.08,1),metallic:.65)
+rose=material((.73,.27,.22,1))
+ivory=material((.92,.87,.75,1))
+ink=material((.05,.02,.01,1))
+fn part(obj,at,mat) {
+    obj.location=at
+    assign(obj,mat)
+    return obj
+}
+floor=part(box(3.6,1.4,.08),(0,0,.28),rose)
+front=part(box(3.6,.07,.6),(0,-.7,.56),cream)
+handle=part(box(.6,.1,.07),(0,-.78,.61),bronze)
+case=part(box(1.3,.65,.08),(-.4,-.2,.36),bronze)
+parts=[floor,front,handle,case]
+for row in range(2) {
+    for col in range(4) {
+        parts.append(part(cylinder(.13,.04),(-.86+.3*col,-.36+.3*row,.42),rose))
+    }
+}
+tray=assembly("Tray",parts)
+animate(tray,"location.y",slide)
+part(box(3.9,1.45,.12),(0,0,.97),cream)
+part(box(4.8,.16,6),(0,1.45,2.5),rose)
+part(box(2.8,.09,3.8),(0,1.25,3.1),ivory)
+part(cylinder(.25,.57),(1.2,0,1.315),bronze)
+for i in range(5) {
+    stem=part(cylinder(.02,1.36),(1.2+.066*(i-2),0,2),cream)
+    stem.rotation_euler.y=(i-2)*.08
+}
+card=part(text("STUDIO",size:.46,tracking:.1),(0,1.17,3.3),ink)
+card.rotation_euler.x=90deg
+animateInput(ink,"Alpha",stops)
+light((-2,-4,5),power:660,type:"AREA",size:3,target:(0,0,2))
+c=camera((0,-4,2))
+aim=cameraPath(c,poses)

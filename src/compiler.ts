@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { native } from "./native.js";
+import { native, pythonCheck } from "./native.js";
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 type Token = {
   v: string;
   line: number;
@@ -343,16 +342,11 @@ export function compile(source: string, library = true, preload = false) {
     );
   }
   const code = lines.join("\n") + "\n";
-  const r = spawnSync(
-    process.env.PYTHON || "python3",
-    [
-      "-I",
-      "-c",
-      `import sys
+  const r = pythonCheck(
+    `import sys
 try: compile(sys.stdin.read(),'<generated>','exec')
 except SyntaxError as e: print(e.lineno,e.offset,e.msg);sys.exit(1)`,
-    ],
-    { input: code, encoding: "utf8" },
+    code,
   );
   if (r.status !== 0) {
     const [n, c, ...msg] = r.stdout?.trim().split(" ") || [];

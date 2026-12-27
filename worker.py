@@ -19,7 +19,7 @@ import bpy
 
 ROOT = Path(__file__).resolve().parent
 runtime = {}
-for script in ('runtime.py','inspection.py','review.py'):
+for script in ('runtime.py','inspection.py','review.py','delivery.py'):
     path = ROOT / script
     exec(compile(path.read_text(),str(path),'exec'),runtime)
     if script=='runtime.py':
@@ -221,6 +221,8 @@ def project_imports(job):
             spec = PathFinder.find_spec(fullname,path,target)
             if spec and isinstance(spec.loader,SourceFileLoader):
                 file = Path(spec.origin).absolute()
+                if job['command']=='bundle' and file.is_relative_to(root) and not local(file):
+                    raise ImportError('Module outside bundle root: '+str(file))
                 if local(file):
                     spec.loader = Source(fullname,str(file))
             elif spec and spec.loader is None and spec.submodule_search_locations:
@@ -338,10 +340,22 @@ def execute(job,state):
         return result
 
 
-def apply_edit(job,state,generated,backup,refresh):
+def edit_environment(job,refresh,backup=None):
     options = job['options']
     env = helpers.copy() if job['usesRuntime'] else {}
     env.update(__name__='__main__',__file__=job['file'])
+    if job['components']:
+        target = options.get('component')
+        controls = dict(targets=[target] if target else [],explain=options.get('explain'),refresh=refresh)
+        if backup:
+            controls['backup'] = backup
+        env['__asdb_options__'] = controls
+    return env
+
+
+def apply_edit(job,state,generated,backup,refresh):
+    options = job['options']
+    env = edit_environment(job,refresh,backup)
     watch = state.get('watch')
     reset = None
     if watch:
@@ -351,10 +365,6 @@ def apply_edit(job,state,generated,backup,refresh):
         old = watch.get('components')
         if old is not None and (not old or not set(old)<=set(job['components'])):
             reset = watch['base']
-    if job['components']:
-        target = options.get('component')
-        env['__asdb_options__'] = dict(targets=[target] if target else [],backup=backup,
-                                       explain=options.get('explain'),refresh=refresh)
     with changes(state,reset):
         exec(compile(job['code'],generated,'exec'),env)
     # Don't dump thousands of names into every agent turn. The complete
@@ -447,6 +457,24 @@ def command(job, state):
         name = job.get('arg') or next(reversed(checkpoints),None)
         restore_copy(state,checkpoint(state,name)[0])
         return dict(restored=name)
+    if cmd=='bundle':
+        if opt.get('verify'):
+            return runtime['_verify_bundle'](opt['output'])
+        def build(stage,capture):
+            state['dir'] = stage
+            with edit_scope(job,state) as (generated,backup), project_imports(job) as inputs:
+                # Even an unchanged saved component can import revised files.
+                # This one-shot process never commits changes to its input.
+                env = edit_environment(job,refresh=True)
+                helper_module._record_input = capture
+                try:
+                    exec(compile(job['code'],generated,'exec'),env)
+                finally:
+                    del helper_module._record_input
+            return inputs
+        return runtime['_build_bundle'](job,build)
+    if cmd=='handoff':
+        return runtime['_handoff'](opt)
     if cmd=='render':
         return runtime['_render_job'](opt)
     if cmd in ('inspect','doctor','preview','compare'):

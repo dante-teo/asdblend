@@ -1,0 +1,18 @@
+py {
+    import bpy
+    s=bpy.context.scene
+    assert len(s.objects)==1445 and len(s.sequence_editor.strips)==9
+    assert all(a.sound.packed_file for a in s.sequence_editor.strips)
+    s.render.engine="CYCLES"
+    s.cycles.device="CPU"
+    s.cycles.use_denoising=False
+    s.cycles.use_animated_seed=False
+    s.render.use_persistent_data=True
+    s.render.use_compositing=False
+    s.render.image_settings.media_type="IMAGE"
+    s.render.image_settings.file_format="PNG"
+    s.render.image_settings.color_mode="RGB"
+    s.frame_set(s.frame_start)
+}
+missing=missingAssets()
+py { assert not missing,missing }

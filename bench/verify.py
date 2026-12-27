@@ -33,7 +33,12 @@ for case in json.load(open('cases.json')):
             s.collection.objects.link(item)
             o.location.x=2
             item.location=(2,0,.3)
-        if name in ('Scoped edit','Camera focus','Review frames'):
+        if name=='Sound cue':
+            import wave
+            with wave.open('tap.wav','wb') as tone:
+                tone.setparams((1,2,48000,0,'NONE',''))
+                tone.writeframes(bytes(96000))
+        if name in ('Scoped edit','Camera focus','Review frames','Screen hold'):
             env['c']=s.camera
             for f in (1,11,21):
                 o.location=(f/20,int(f==11),0)

@@ -1,0 +1,15 @@
+// Run against a saved copy of vanity.asdb. Report checks without saving.
+shut=beat("Shut")
+reveal=beat("Reveal")
+gap=checkClearance("Front","Brass edge",[1,20,36,48,shut],minimum:1cm)
+travel=checkMotion("Tray",range(1,shut+1))
+focus=checkFocus("Camera aim",range(1,272),tolerance:.01mm)
+rows=["LUMA","B O O K I N G S","luma.example"]
+py {
+    print("Drawer gap",gap["minimum"],"peak travel",travel["peaks"]["speed"])
+    print("Peak focus error",focus["maximum"])
+    for row in rows:
+        visible=checkVisibility(row,[reveal,181,218,271],grid=24)
+        still=checkHold(row,range(255,272),maxPixels=.25)
+        print(row,visible["minimum"],still["peaks"]["displacement"])
+}

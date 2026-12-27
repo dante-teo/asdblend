@@ -1,18 +1,18 @@
 # Character revision benchmark
 
-The [Finch scene](../examples/courier.asdb) uses 5012 source tokens including 20 inline Python tokens. It is built once with asdblend 0.5.0. Both runtimes start each edit from an identical copy of that file. This compares the cost of **revisions**. It excludes creating the original model, helper implementation, docs lookup, and agent retries.
+The [Finch scene](../examples/courier.asdb) uses 5012 source tokens including 20 inline Python tokens. It is built once with asdblend 0.8.0. Both runtimes start each edit from an identical copy of that file. This compares the cost of **revisions**. It excludes creating the original model, helper implementation, docs lookup, and agent retries.
 
 ![Finch in the station](courier.png)
 
-433 source tokens on 0.3.0 and 289 on 0.5.0 (33.3% reduction). Inline Python accounts for 55 and 0 of those tokens respectively.
+433 source tokens on 0.3.0 and 289 on 0.8.0 (33.3% reduction). Inline Python accounts for 55 and 0 of those tokens respectively.
 
 Revision | Old tokens | New tokens | Old inline | New inline | Old ms | New ms | Changed pixels | Mean RGB difference
 ---|---:|---:|---:|---:|---:|---:|---:|---:
-Cuff on posed shin | 112 | 54 | 34 | 0 | 3.00 | 5.25 | 99 | 0.000000
-Tapered aerial | 79 | 59 | 9 | 0 | 3.31 | 3.58 | 215 | 0.000000
-Curved belt inlay | 68 | 51 | 9 | 0 | 2.98 | 3.45 | 147 | 0.000000
-Deck lights | 75 | 56 | 3 | 0 | 3.17 | 4.07 | 854 | 0.000000
-Looping head nod | 99 | 69 | 0 | 0 | 3.55 | 4.05 | 3180 | 0.000000
+Cuff on posed shin | 112 | 54 | 34 | 0 | 3.11 | 5.00 | 99 | 0.000000
+Tapered aerial | 79 | 59 | 9 | 0 | 3.22 | 3.56 | 215 | 0.000000
+Curved belt inlay | 68 | 51 | 9 | 0 | 3.04 | 3.65 | 147 | 0.000000
+Deck lights | 75 | 56 | 3 | 0 | 3.87 | 3.56 | 854 | 0.000000
+Looping head nod | 99 | 69 | 0 | 0 | 3.35 | 3.33 | 3180 | 0.000000
 
 All 30 scripted edit runs completed without execution errors. Blender 5.3.1 checked evaluated geometry, instance positions or bone poses according to the task. Changed pixels compare the current edit with the untouched fixture. Mean RGB difference compares old and new edits under the same camera, light, pose and seed in decoded linear color at 96×96, two Cycles samples, one thread. Small differences can result from stochastic sampling and object ordering. The checks cover these specific views and properties.
 

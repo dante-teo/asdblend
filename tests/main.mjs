@@ -39,6 +39,13 @@ test("lexer, tree, deterministic generation, diagnostics", () => {
   run(cli, "--version");
   run(cli, "doctor");
 });
+test("large Unicode Python input preserves bytes, standalone independence and line diagnostics", () => {
+  const literal = "山{a}".repeat(70_000);
+  const source = 'py { label = "' + literal + '" }';
+  assert.equal(compile(source).code.trim(), 'label = "' + literal + '"');
+  assert.match(compile(source + "\nx=2mm").code, /def unit/);
+  assert.throws(() => compile(source + "\npy { bad = }"), /2:/);
+});
 test("shared lexical scope", () => {
   const s = `py {
     import math, contextlib
@@ -487,11 +494,13 @@ test("discover, animate and inspect a saved drawer without changing the file", (
   assert.ok(Math.abs(result.object.bounds.center[1]) < 1e-5);
   assert.equal(inspect("--camera", "--frame", "1").object.lens, 45);
   assert.deepEqual(readFileSync(dir + "/" + file), before);
-  assert.equal(
+  assert.deepEqual(
     JSON.parse(
       run(cli, "api", "--search", "key", "--category", "animation", "--json"),
-    ).length,
-    2,
+    )
+      .map((entry) => entry.name)
+      .sort(),
+    ["animate", "clearKeys", "keys", "retime"],
   );
   assert.match(run(cli, "doctor", "--devices", "--json"), /CPU/);
 });

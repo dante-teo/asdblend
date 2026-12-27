@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { compile } from "../dist/compiler.js";
@@ -74,10 +80,33 @@ test("search by modeling intent and execute every new API example in Blender", (
     ["contact gap", "checkContact"],
     ["resume interrupted rendering", "renderBatch"],
     ["shared action slot", "keys"],
+    ["camera dolly", "cameraPath"],
+    ["cylindrical label", "decal"],
+    ["shader keyframes", "animateInput"],
+    ["linked hierarchy", "variant"],
+    ["uv mapping", "mapping"],
+    ["glass transmission", "material"],
+    ["rack focus", "bakeCamera"],
+    ["named marker", "beat"],
+    ["camera blockers", "checkVisibility"],
+    ["specific blocker", "checkOcclusion"],
+    ["collision clearance", "checkClearance"],
+    ["hold drift", "checkHold"],
+    ["world velocity", "checkMotion"],
+    ["pixel velocity", "checkScreenMotion"],
+    ["focus blur", "checkFocus"],
+    ["audio cue", "sound"],
+    ["pack assets", "packAssets"],
+    ["sample overrides", "renderBatch"],
   ])
     assert.equal(json("api", "--search", q)[0].name, expected);
+  mkdirSync(join(cwd, "examples"), { recursive: true });
+  writeFileSync(
+    join(cwd, "examples/seal.svg"),
+    readFileSync("examples/seal.svg"),
+  );
   const names =
-    "mix clamp remap smoothstep profile spline pathPoints tangentAt loftSurface normalAt offsetAt offsetSurface surfacePatch polygon ellipse roundedRect extrude bridge loftProfiles revolve sweep tube ribbon duplicate instances radialArray alongPath armature bone mirrorBones attach bind transferWeights pose ik clip track bakeTrack play blendClips colorRamp gradient fresnel toon outline rimLight grid keys clearKeys sampleTimeline checkTimeline checkContact checkFraming checkCamera hairCurves renderBatch".split(
+    "mix clamp remap smoothstep profile spline pathPoints tangentAt loftSurface normalAt offsetAt offsetSurface surfacePatch polygon ellipse roundedRect extrude bridge loftProfiles revolve sweep tube ribbon duplicate instances radialArray alongPath armature bone mirrorBones attach bind transferWeights pose ik clip track bakeTrack play blendClips colorRamp gradient fresnel toon outline rimLight grid keys clearKeys sampleTimeline checkTimeline checkContact checkFraming checkCamera hairCurves renderBatch cameraPath bakeCamera composeCamera animate beat retime stagger settle assembly anchor variant place arrange material microSurface mapping layer animateInput text imagePlane decal svg checkClearance checkVisibility checkOcclusion checkHold checkMotion checkScreenMotion checkFocus sound packAssets".split(
       " ",
     );
   const api = json("api");
@@ -97,7 +126,10 @@ test("search by modeling intent and execute every new API example in Blender", (
     "examples",
     `loaded=True
 py {
-    import bpy
+    import bpy, wave
+    with wave.open("tap.wav","wb") as audio:
+        audio.setparams((1,2,48000,0,"NONE",""))
+        audio.writeframes(bytes(96000))
     for helper,source in ${JSON.stringify(examples)}:
         bpy.ops.wm.read_factory_settings(use_empty=False)
         exec(compile(source,helper,'exec'),globals().copy())
@@ -107,8 +139,17 @@ py {
 
 test("all procedural guide and skill recipes run in fresh factory scenes", () => {
   for (const file of [
+    "README.md",
+    "skills/asdblend/references/examples.md",
+    "skills/asdblend/references/syntax.md",
     "docs/procedural.md",
     "skills/asdblend/references/procedural.md",
+    "docs/products.md",
+    "skills/asdblend/references/products.md",
+    "docs/cinema.md",
+    "skills/asdblend/references/cinema.md",
+    "docs/reliability.md",
+    "skills/asdblend/references/reliability.md",
     "docs/production.md",
     "skills/asdblend/references/production.md",
   ]) {

@@ -4,9 +4,9 @@ Three rounds in rotating order on Blender 5.3.1, Node v26.14.0, one thread, 48 Ã
 
 Approach | Source tokens | Command tokens | Stdout tokens | Inspection subset | CLI calls | First preview ms | Mean revision ms | Total ms | Worst frame MAE
 ---|---:|---:|---:|---:|---:|---:|---:|---:|---:
-Blender Python | 791 | 144 | 1125 | 18 | 5 | 918 | 929 | 4635 | 0.0000000
-asdblend 0.2.1 | 571 | 103 | 1167 | 18 | 5 | 1007 | 982 | 4933 | 0.0000000
-asdblend 0.5.0 | 279 | 55 | 159 | 38 | 5 | 1023 | 108 | 1440 | 0.0000017
+Blender Python | 791 | 144 | 1127 | 18 | 5 | 882 | 866 | 4344 | 0.0000000
+asdblend 0.2.1 | 571 | 103 | 1175 | 18 | 5 | 976 | 979 | 4892 | 0.0000000
+asdblend 0.8.0 | 279 | 55 | 160 | 38 | 5 | 1045 | 102 | 1458 | 0.0000017
 
 Each variant ran first, second and third once. Times and stdout counts are the median of three runs. Mean revision time averages the four intervals after the first preview in each run. Worst frame MAE covers all 15 frames per approach. Every preview and reopened final render passed the pixel gate. The independent verifier checks hair count, taper, radius, weighted vertex deltas, key value, shader nodes and camera fit in the saved files. Mean absolute error (MAE) uses decoded RGBA in [0,1]. The per-frame limit is 0.001, with at most 0.5% of channels differing by more than 0.05. This tests fidelity to the fixture, without judging artistic quality.
 

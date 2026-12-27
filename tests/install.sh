@@ -37,12 +37,28 @@ test -s dial.png
 "$cli" render compass.blend --output sequence --scene Wide --frames 1 --size 36 --samples 1 --json | grep -Fq '"rendered":[1]'
 "$cli" render compass.blend --output sequence --scene Wide --frames 1:2 --size 36 --samples 1 --resume --json | grep -Fq '"skipped":[1]'
 test -s sequence/0002.png
+"$cli" handoff sequence --frames 1:2 --output edit.json --json | grep -q '"frames":2'
+test -s edit.json
 "$cli" compare compass.blend --scene Wide --frames 1,2 --size 36 --samples 1 --scene-settings --reference 'sequence/{frame:04d}.png' -o matched.png --json | grep -Fq '"reference"'
 test -s matched.png
+"$cli" run "$d/asdblend-$version/examples/dolly.asdb" --threads 1 --output dolly.blend
+"$cli" api --search 'camera dolly' --json | grep -q '"name":"cameraPath"'
+if command -v ffmpeg >/dev/null 2>&1 && ffmpeg -encoders 2>/dev/null | grep -q ' libx264 '; then
+  "$cli" preview dolly.blend --movie --frames 1:3 --profile motion --size 36 -o dolly.mp4 --json | grep -q '"frames":3'
+  test -s dolly.mp4
+fi
+"$cli" api --search 'cylindrical label' --json | grep -q '"name":"decal"'
+"$cli" bundle "$d/asdblend-$version/examples/vanity.asdb" --include vanity-review.asdb --output studio --json | grep -q '"files":5'
+"$cli" bundle studio --verify --json | grep -q '"verified":true'
+test -s studio/source/seal.svg
+"$cli" run studio/source/vanity-review.asdb --input studio/scene.blend --threads 1 | grep -q 'Peak focus error'
+"$cli" inspect studio/scene.blend --object LUMA --frame 271 --json | grep -q '"type":"FONT"'
 if [ "${1:-}" = "--archive-only" ]; then exit 0; fi
 pnpm dlx skills add "$root" --list
 pnpm dlx skills add "$root" --skill asdblend -a codex -y
-test -f .agents/skills/asdblend/SKILL.md
-test -f .agents/skills/asdblend/references/live.md
-cmp "$root/skills/asdblend/references/procedural.md" .agents/skills/asdblend/references/procedural.md
-cmp "$root/skills/asdblend/references/production.md" .agents/skills/asdblend/references/production.md
+installed="$PWD/.agents/skills/asdblend"
+cd "$root/skills/asdblend"
+for file in SKILL.md references/*.md; do
+  cmp "$file" "$installed/$file"
+  cmp "$file" "$d/asdblend-$version/skills/asdblend/$file"
+done

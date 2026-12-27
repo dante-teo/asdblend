@@ -1,0 +1,39 @@
+// A rack focus from the moving ball to the landing block.
+py {
+    import bpy
+    s=bpy.context.scene
+    s.frame_start,s.frame_end=1,37
+    s.render.engine="CYCLES"
+    s.render.resolution_x,s.render.resolution_y=96,64
+    s.render.resolution_percentage=100
+    s.cycles.samples=2
+    s.cycles.device="CPU"
+}
+lookup("Cube").hide_render=True
+lookup("Light").hide_render=True
+floor=plane(16,16)
+assign(floor,material(#263240))
+stage=box(.9,.9,.4)
+stage.location=(.8,.4,.2)
+bevel(stage,.06)
+assign(stage,material(#ffa059))
+ball=ellipsoid((.3,.3,.3))
+assign(ball,material(#45ced1,rough:.2))
+smooth(ball)
+land=beat("Touchdown",17)
+animate(ball,"location",[(1,(-1,-.3,.32)),(10,(-.4,0,1.7)),(land,(.8,.4,.7))],ease:["QUAD:OUT","QUAD:IN"])
+animate(ball,"scale.z",settle(land,37,1,-.2),ease:"LINEAR")
+light((-2,-3,4),450,type:"AREA",size:3,target:(0,0,.5))
+light((3,2,4),520,type:"AREA",size:2,target:(0,0,.5),color:#fff1c4)
+cam=camera((0,-4,2))
+cam.data.dof.aperture_fstop=2
+fn rack(s,f) {
+    return mix(ball.matrix_world.translation,stage.matrix_world.translation,smoothstep(10,land,f))
+}
+goal=cameraPath(cam,[
+    (1,(-2,-4,1.4),ball,48),
+    (10,(-1,-5,2),ball,45),
+    (land,(.4,-5.4,2.6),(.8,.4,.5),44),
+    (37,(2,-4.7,3),(.8,.4,.5),50)
+],focus:rack)
+checkCamera(range(1,38),maxTurn:10deg)

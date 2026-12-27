@@ -1,78 +1,21 @@
 # asdblend
 
-Build, inspect and revise Blender scenes from an agent or the terminal. Keep Blender open across edits, or compile .asdb into standalone Python. Use native Blender objects throughout. When a helper is missing, put any Python implementation or import inside `py { ... }` and call it immediately.
+**Script a Blender shot. Open the result and keep editing.**
 
-```text
-head = ellipsoid((.8,.75,1),name:"Head")
-patch = near(head,(.34,-.66,0),.32)
-deform(patch,(0,-2cm,0),key:"Cheek")
-assign(head,procedural(#c87c64,#edaa89,scale:90,bump:.2mm))
-```
+Build a set, direct a camera or revise an existing `.blend` from your terminal or coding agent. asdblend turns short `.asdb` scripts into Blender Python. The meshes, materials, shape keys and animation curves stay editable in Blender.
 
-## Check an animation in two formats
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/vanity.png">
+  <img src="docs/vanity.webp" width="100%" alt="Five moments from one camera move, from an open makeup drawer past dried flowers to the Luma Atelier mirror reveal">
+</picture>
 
-![The compass at three times, in portrait and landscape](docs/workshop.png)
+*One camera move, shown in five looping excerpts.* [Direct the shot](examples/vanity.asdb) · [Explore the set](examples/vanity.py) · [Check the reveal](examples/vanity-review.asdb)
 
-The [compass project](examples/workshop.asdb) imports a [Python module](examples/dial.py) that builds the case, needle and hair-curve tassel. Its build checks the pointer against the dial, measures the bezel margin and tests both camera paths at half-frames. The compass example requires asdblend 0.5.0 or later.
+[Get started](#get-started) · [Use with Codex](#use-with-codex) · [Rebuild the shot](#rebuild-the-shot) · [Examples](#examples) · [API](docs/api.md) · [Tested versions](docs/compatibility.md#choose-a-version)
 
-```sh
-pnpm install
-pnpm build
-./dist/cli.js run examples/workshop.asdb --threads 1 --output compass.blend
-./dist/cli.js preview compass.blend --scenes Tall,Wide --frames 1,7,13 --size 144 --scene-settings -o compass.png
-./dist/cli.js render compass.blend --scene Wide --frames 1,7 --size 96 --output proofs
-./dist/cli.js render compass.blend --scene Wide --frames 1,7,13 --size 96 --output proofs --resume
-```
+## Get started
 
-Open `compass.png` to compare the two camera paths. The first render writes frames 1 and 7. The second verifies those files and adds frame 13. Keep the hidden files in `proofs` with the PNGs.
-
-See the [production guide](docs/production.md) for watching Python dependencies and selecting animation slots. To check a rebuild, [compare it with saved reference frames](docs/production.md#compare-a-rebuild-with-a-saved-project). For an interrupted render, [recover the batch](docs/production.md#recover-a-batch).
-
-## Build an animated character
-
-![Finch, a station courier rendered from four cameras](docs/courier.png)
-
-[Finch](examples/courier.asdb) uses an editable skeleton, a jacket fitted to the same surface as the tunic, swept hair locks, a repeating walk and instanced architecture. [Follow the modeling recipes](docs/procedural.md) or inspect the [revision benchmark](docs/character-benchmark.md).
-
-With the prerequisites below, run these commands from the project root with unused output names.
-
-```sh
-pnpm install
-pnpm build
-./dist/cli.js run examples/courier.asdb --threads 1 --output finch.blend
-./dist/cli.js preview finch.blend --frame 4 --views Front,Quarter,Rear,Detail --size 128x128 --output finch.png
-./dist/cli.js inspect finch.blend --object Finch --fields clips,bones --frame 8
-./dist/cli.js inspect finch.blend --object Pylons --fields instanceCount,dependencies --json
-./dist/cli.js api --search "tapered hair locks" --examples
-```
-
-The `Pylons` inspection reports nine placements and identifies the source object. The opposite row is a separate batch named `Pylons.001`. See [how instance counts work](docs/procedural.md#repeat-geometry).
-
-To follow edits in a local Blender session, run `./dist/cli.js watch examples/courier.asdb --start --explain --preview draft.png --views Front,Quarter --size 96x96`. Press Ctrl-C to finish watching. Use `session save new.blend` before `session stop` to keep the changes. See [watch mode](docs/live.md#watch-a-source-file) for recovery and output naming.
-
-## Try the live workflow
-
-![Two views from the included portrait example](docs/portrait.png)
-
-From a checkout with Blender, Python 3 and Node 22+ available, run the following in order. Use new output names.
-
-```sh
-pnpm install
-pnpm build
-./dist/cli.js exec examples/portrait.asdb --start --preview views.png --views Front,ThreeQuarter --size 96x96
-./dist/cli.js session checkpoint original
-./dist/cli.js inspect --object Face --fields bounds,keys
-printf '%s\n' 'lookup("Hair").data.bevel_depth=2cm' | ./dist/cli.js exec - --atomic
-./dist/cli.js compare --before original --view Front --object Hair --size 96x96 --output comparison.png
-./dist/cli.js session save revised.blend
-./dist/cli.js session stop
-```
-
-The comparison uses the Front camera for both renders, even if a timeline marker selects another camera. To try another edit from the same starting point, run `./dist/cli.js session rollback original` before stopping. You can reuse `--before original` with a fresh output path.
-
-The [live guide](docs/live.md) covers regional renders, reference overlays and image queries. For animation, see [how to inspect a keyed frame while preserving a live edit](docs/live.md#check-an-animated-property). The [portrait example](examples/portrait.asdb) uses [components](docs/language.md#components) to rebuild changed parts and their declared dependents. The portrait uses `loft`, `near`, `deform`, `paint`, `procedural`, `scatter`, `groom` and `alignCamera`. Run `./dist/cli.js api NAME` for signatures and examples.
-
-## Install with Homebrew
+Install [Blender](https://www.blender.org/download/) separately. On macOS, Homebrew supplies Node and Python.
 
 ```sh
 brew install dante-teo/tap/asdblend
@@ -80,76 +23,116 @@ asdblend --version
 asdblend doctor
 ```
 
-Check the installed version. Basic sessions require 0.3.0 or later. Watch mode and the courier require 0.4.0. Import tracking, multi-scene review and resumable rendering require 0.5.0. Use the checkout commands above if the tap still ships an older build. Homebrew supplies Node and Python. Install Blender separately for execution. If Blender is outside your PATH, set `BLENDER` to its executable. On macOS the standard app path is `/Applications/Blender.app/Contents/MacOS/Blender`.
+<details>
+<summary>Run the latest checkout with Node 22+, pnpm and Python 3</summary>
+
+Clone the repository or skip the first two lines if you’re already at its root. Use `./dist/cli.js` in place of `asdblend` below. Check the version if the tap trails this checkout.
 
 ```sh
-brew update
-brew upgrade dante-teo/tap/asdblend
-```
-
-## First run from source
-
-Clone the repository with `git clone https://github.com/dante-teo/asdblend.git` and run `cd asdblend`. Use Node 22+, pnpm and Python 3 to build and check a script. Blender is required to run it. See [tested versions](docs/compatibility.md). Only execute trusted sources and imports. They have the same access as Blender Python.
-
-```sh
-pnpm install
+git clone https://github.com/dante-teo/asdblend.git
+cd asdblend
+pnpm install --frozen-lockfile
 pnpm build
 ./dist/cli.js doctor
-./dist/cli.js api displace
-./dist/cli.js check examples/edit.asdb
-./dist/cli.js run examples/edit.asdb --threads 1 --output edited.blend
 ```
 
-Open `edited.blend`, select **Cube** and switch the **Lift** shape key between 0 and 1. The top vertices should move along their normals. This example starts from Blender’s default Cube and needs no render. Use a new output name on each run.
+Set `BLENDER` or `PYTHON` to the executable path if discovery fails. See [tested versions and diagnostics](docs/compatibility.md).
 
-## Choose a workflow
+</details>
 
-Follow the [drawer walkthrough](docs/workflows.md) to inspect a saved scene, edit a camera key and verify both files. It starts with [examples/drawer.asdb](examples/drawer.asdb).
+### Turn the default cube into a copper study
 
-The table uses the installed `asdblend` command. When working from source, substitute `./dist/cli.js` for `asdblend`. The build creates `cli.js`, so adding `dist` to your PATH can still leave an older installation in use. Check available commands with `--help`.
+Save this as `copper.asdb`. The script rounds the edges, replaces the factory material and adds a soft light.
 
-| Goal | Command |
-| --- | --- |
-| Explore a project | `asdblend inspect base.blend --find "*mirror*" --json` |
-| Check camera state | `asdblend inspect base.blend --camera --frame 150` |
-| Browse animation | `asdblend api --category animation --examples` |
-| Find a helper | `asdblend api` or `asdblend api render --json` |
-| Inspect generated Python on stdout | `asdblend compile examples/study.asdb` |
-| Edit a project and retain the generated script | `asdblend run edit.asdb --input base.blend --output candidate.blend --keep debug.py --threads 1` |
-| Follow Blender output during a long run | `asdblend run scene.asdb --stream --threads 1` |
-| Run the Python-only example | `asdblend run examples/native.asdb --no-lib --threads 1` |
-
-Add `--stream` to follow a running job. By default, `run` prints Blender output after it exits. The [camera walkthrough](docs/workflows.md#follow-a-running-job) shows how to print progress, key a camera and check the result. If `keys` or `clearKeys` refuses an edit, use the [action and slot details](docs/workflows.md#scoped-animation-edits) in the error to identify the affected animation.
-
-For an existing project, write `edit.asdb` using its actual object and group names. The [Cube example](examples/edit.asdb) assumes no prior shape keys or group named `top`. Both [study](examples/study.asdb) and [native](examples/native.asdb) reset the scene, so use them only for new scenes. Native writes `native.png` and `native.blend` in the working directory.
-
-To run without Node after compilation, generate a standalone file and execute it directly. This example writes a 48×48 one-sample preview to `study.png`.
+```text
+cube = lookup("Cube")
+bevel(cube,12cm)
+replaceMaterial(cube,material(#e89857,metallic:.7,rough:.25))
+light((-3,-4,5),600,type:"AREA",size:4,target:(0,0,0))
+```
 
 ```sh
-asdblend compile examples/study.asdb -o study.py
-blender -b --factory-startup -t 1 --python-exit-code 1 -P study.py
+asdblend run copper.asdb --threads 1 --output copper.blend
+asdblend preview copper.blend --size 192x192 --samples 32 -o copper.png
 ```
 
-**Output safety.** Use fresh paths for `-o`, `--keep`, `--output` and images. Use `--output` or `session save` for a durable project copy. Stopping a session discards its temporary checkpoints. Scripts can also write their own files. See [render behavior](docs/api.md#render-destinations) and [diagnostics](docs/compatibility.md#troubleshooting).
+Open `copper.png` to see the highlights. Open `copper.blend` to adjust the bevel modifier or change the material. To see the Python behind it, run `asdblend compile copper.asdb -o copper.py`. The generated script can run directly in Blender without Node or asdblend.
 
-## Agent Skill
+### Give the camera a move
 
-Install the optional [Agent Skill](skills/asdblend/SKILL.md) separately from GitHub in the project where you want to use it.
+Append these lines to the script with asdblend 0.6+. Each pose gives a frame, camera position, target and lens in millimeters.
+
+```text
+cam = lookup("Camera")
+aim = cameraPath(cam,[
+    (1,(-4,-6,3),(0,0,0),48),
+    (25,(0,-6,2),(0,0,0),44),
+    (49,(4,-6,3),(0,0,0),48)
+])
+```
+
+```sh
+asdblend run copper.asdb --threads 1 --output move.blend
+asdblend preview move.blend --frames 1,25,49 --columns 3 --size 144x112 --samples 32 -o move.png
+```
+
+![Copper cube at frames 1, 25 and 49](docs/copper.png)
+
+For custom operations, put ordinary Python or imports inside `py { ... }` and call your functions alongside built-in helpers. See [the language guide](docs/language.md) and [a complete focus pull](examples/dolly.asdb).
+
+## Use with Codex
+
+Install the [agent skill](skills/asdblend/SKILL.md) in your working project, separately from the CLI. Use the checkout path instead of `dante-teo/asdblend` to install a local revision.
 
 ```sh
 pnpm dlx skills add dante-teo/asdblend --skill asdblend -a codex
 ```
 
-The skill provides instructions for agents. It does not install Blender or the compiler. See [verification instructions](docs/compatibility.md#reproduce-the-verification) for testing the archive and local skill in isolation.
+Try this after the copper example.
 
-## Measured authoring cost
+> Use $asdblend to inspect copper.blend. Make a brushed silver version, keep the camera and lighting fixed, and show me both renders side by side. Save the new scene as silver.blend and keep the original intact.
 
-The [five-edit portrait replay](docs/workflow-benchmark.md) checks the same revisions with Blender Python, 0.2.1 and the live CLI. The [character comparison](docs/character-benchmark.md) measures five revisions against 0.3.0 on a common saved scene. These are scripted checks. See the [agent trial protocol](docs/agent-benchmark.md) to measure actual model usage and retries.
+For repeated edits, [keep Blender running](docs/live.md), checkpoint the scene and compare revisions before saving. Discover helpers with `asdblend api --search "camera path"` and inspect the exact signature with `asdblend api cameraPath`.
 
-Across [27 paired examples](docs/benchmarks.md), the sources used 722 tokens in asdblend and 1,985 in Blender Python. Properties tied, and imports and inline Python cost more in asdblend. Mixed standalone scripts embed the full runtime, about 140 KB in this checkout. The benchmark separates that cost from the source tokens. Pure Python blocks skip the library and live sessions preload it once.
+**Work on trusted files.** Scripts and imports have Blender Python’s access to your machine. Use fresh output paths and save a copy before stopping a session. Temporary checkpoints disappear on stop.
 
-[Language](docs/language.md) · [API](docs/api.md) · [Architecture](docs/architecture.md) · [Benchmarks](docs/benchmarks.md) · [Tests and limits](docs/compatibility.md) · [Homebrew releases](docs/releases.md)
+## Rebuild the shot
 
-## License
+From this checkout, [the vanity project](docs/products.md) builds the drawer, linked bottles, flowers and editable lettering from source. The camera travels through the set over 271 frames at 60 fps. Run the [0.8 project checks](docs/reliability.md) against the saved scene, then render five actual frames.
 
-[MIT](LICENSE) © 2026 Dante Teo.
+```sh
+./dist/cli.js bundle examples/vanity.asdb --include vanity-review.asdb --output studio
+./dist/cli.js bundle studio --verify
+./dist/cli.js run studio/source/vanity-review.asdb --input studio/scene.blend --threads 1
+./dist/cli.js preview studio/scene.blend --frames 1,37,92,140,271 --columns 5 --size 128 --scene-settings -o studio.png
+```
+
+Open `studio/scene.blend` to explore the set. For a playable review, use [MP4 preview](docs/cinema.md) with FFmpeg and libx264. [Try the eight-frame delivery walkthrough](docs/reliability.md#try-resume-on-eight-frames) to resume a render and inspect the timing file.
+
+## Examples
+
+### Rig a character and check the silhouette
+
+![Finch, a station courier rendered from four cameras](docs/courier.png)
+
+[Finch](examples/courier.asdb) has a fitted jacket, swept hair and a repeating walk. [Build the geometry](docs/procedural.md) or [compare five revisions](docs/character-benchmark.md).
+
+### Frame one animation for two screens
+
+![A compass with a moving needle at three times in portrait and landscape](docs/workshop.png)
+
+[The compass](examples/workshop.asdb) checks the needle against the dial and tests both cameras at half-frames. [Review multiple scenes](docs/production.md) or [edit an existing camera key](docs/workflows.md).
+
+### Compare a local change
+
+![Two camera views of the procedural portrait](docs/portrait.png)
+
+[The portrait](examples/portrait.asdb) separates the face and hair into components. [Watch edits](docs/live.md#watch-a-source-file), rebuild affected parts and [compare the workflow](docs/workflow-benchmark.md).
+
+## How much code does it save?
+
+Across [32 paired examples](docs/benchmarks.md), asdblend used **901 source tokens** against **2,454** for direct Blender Python. The shared runtime and skill instructions cost extra. Small edits can be cheaper in Python.
+
+On [a production outro](docs/outro-benchmark.md), four edits dropped from 325 source tokens in 0.5 to 73 in 0.8. The rebuilt camera matched all 541 frame and half-frame samples. Five 54×96 test renders matched pixel for pixel with the original geometry and lighting. These measurements cover script length and output accuracy. [Agent time and retries](docs/agent-benchmark.md) need separate trials.
+
+[Architecture](docs/architecture.md) · [Testing](docs/compatibility.md) · [Releases](docs/releases.md) · [MIT license](LICENSE) © 2026 Dante Teo

@@ -90,12 +90,15 @@ export async function watch(file: string, options: Options, blender: string) {
       previous = snapshot;
       revision++;
       const edit: Options = { ...settings, atomic: true };
-      if (options.preview && revision > 1)
+      if (options.preview && revision > 1) {
+        const preview = String(options.preview);
+        const suffix = preview.lastIndexOf(".");
         edit.preview =
-          String(options.preview).slice(0, -4) +
+          preview.slice(0, suffix) +
           "-" +
           String(revision).padStart(4, "0") +
-          ".png";
+          preview.slice(suffix);
+      }
       let compiled;
       try {
         compiled = compileEdit(path, source, edit);
