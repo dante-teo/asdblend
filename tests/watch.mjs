@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  symlinkSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -374,4 +375,39 @@ test("reload and watch isolate same-named modules and cached package children", 
       call("session", "stop");
     } catch {}
   }
+});
+
+test("nested DSL edits rebuild only their consumers and recover missing files", async () => {
+  put(
+    "panels.asdb",
+    'use "size.asdb" as spec\nfn panel() { return box(spec.w,1,1,name:"Panel") }',
+  );
+  save(`component table {
+    use "panels.asdb" as parts
+    parts.panel()
+}
+component lightRig { light((0,1,2)) }`);
+  await watching(["--start", "--stop"], async ({ revision }) => {
+    assert.match((await revision(1)).error, /size.asdb/);
+    put("size.asdb", "w=1");
+    assert.deepEqual((await revision(2)).built, ["table", "lightRig"]);
+    put("size.asdb", "w=4");
+    const update = await revision(3);
+    assert.deepEqual(update.built, ["table"]);
+    assert.deepEqual(update.kept, ["lightRig"]);
+    put("size.asdb", "w=");
+    assert.match((await revision(4)).error, /size.asdb/);
+    put("size.asdb", "w=7");
+    assert.deepEqual((await revision(5)).built, ["table"]);
+    assert.equal(
+      call("inspect", "--object", "Panel", "--fields", "bounds").object.bounds
+        .dimensions[0],
+      7,
+    );
+    renameSync(join(cwd, "size.asdb"), join(cwd, "original.asdb"));
+    symlinkSync("original.asdb", join(cwd, "size.asdb"));
+    assert.match((await revision(6)).error, /size.asdb/);
+    renameSync(join(cwd, "original.asdb"), join(cwd, "size.asdb"));
+    assert.deepEqual((await revision(7)).kept, ["table", "lightRig"]);
+  });
 });

@@ -1,0 +1,41 @@
+// Reusable swivel chair. Change wheel count, footprint, upholstery or back tilt.
+leather=material(#176760,rough:.52)
+metal=material(#ca995c,metallic:.82,rough:.27)
+rubber=material(#202532)
+fn chair(fabric,spokes:5,span:32cm,tilt:-9deg) {
+    seat=group("Swivel")
+    hub=preset(disk,parent:seat,material:metal,bevel:4mm)
+    hub(10cm,7cm,at:(0,0,12cm),name:"Hub")
+    hub(4cm,27cm,at:(0,0,29cm),name:"Lift")
+    ring(5cm,8mm,parent:seat,at:(0,0,38cm),material:rubber)
+    for x,y in ellipse(span,span,spokes) {
+        rod((0,0,13cm),(x,y,8cm),2cm,parent:seat,material:metal)
+        ellipsoid((5cm,4cm,45mm),(x,y,45mm),parent:seat,smooth:True,material:rubber,name:"Caster")
+    }
+    pad=preset(box,parent:seat,material:fabric,segments:4)
+    pad(68cm,57cm,12cm,at:(0,0,48cm),corner:9cm,bevel:4cm,name:"Cushion")
+    for s in [-1,1] {
+        x=s*32cm
+        curve([(x,-16cm,45cm),(x,-14cm,66cm),(x,14cm,66cm),(x,16cm,45cm)],
+              18mm,parent:seat,material:metal,bezier:True)
+        pad(9cm,38cm,7cm,at:(x,0,69cm),bevel:3cm,name:"Arm")
+    }
+    back=group("Back",(0,24cm,50cm),parent:seat,rotation:(tilt,0,0))
+    pad(67cm,11cm,56cm,parent:back,at:(0,0,28cm),bevel:5cm,name:"Backrest")
+    stud=preset(ellipsoid,14mm,smooth:True,parent:back,material:metal,name:"Stud")
+    for x in [-20cm,0,20cm] {
+        for z in [20cm,36cm] { stud((x,-55mm,z)) }
+    }
+    return seat
+}
+
+if __name__ == "__main__" {
+    floorTile=lookup("Cube")
+    floorTile.scale=(10,10,1cm)
+    floorTile.location=(0,0,-1cm)
+    replaceMaterial(floorTile,material(#ead9bd))
+    first=chair(leather)
+    second=variant(first,at:(1m,0,0),materials:dict([(leather,material(#bd5435))]))
+    light((-2,-2,3),260,type:"AREA",size:3,target:(0,0,55cm))
+    camera((2.1,-3.5,2.15),target:(50cm,0,55cm),lens:62)
+}

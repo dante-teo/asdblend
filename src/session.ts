@@ -20,7 +20,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { compile } from "./compiler.js";
+import { compile, type Dependencies } from "./compiler.js";
 
 const worker = fileURLToPath(new URL("../worker.py", import.meta.url));
 type Reply = {
@@ -156,8 +156,19 @@ export function printReport(
   }
 }
 
-export function compileEdit(file: string, source: string, options: Options) {
-  const compiled = compile(source, !options["no-lib"], true);
+export function compileEdit(
+  file: string,
+  source: string,
+  options: Options,
+  dependencies?: Dependencies,
+) {
+  const compiled = compile(
+    source,
+    !options["no-lib"],
+    true,
+    file,
+    dependencies,
+  );
   if (
     options.component &&
     !compiled.components.includes(String(options.component))

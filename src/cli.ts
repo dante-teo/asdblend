@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { compileEdit, session, printReport, type Options } from "./session.js";
-import { compile } from "./compiler.js";
+import { compile, signatures } from "./compiler.js";
 import { api } from "./api.js";
 import { watch } from "./watch.js";
 import { createHash } from "node:crypto";
@@ -46,7 +46,8 @@ render file.blend --output DIR --frames 1:60 [--scene name] [--view camera] [--f
 bundle source.asdb --output DIR [--input base.blend] [--include asset]... [--import-root DIR]
 bundle DIR --verify
 handoff DIR --frames 1:60 --output edit.json [--splice 55=DIR] [--movie] [--sound mix.wav | --sound track.m4a --copy-audio]
-api [name] [--search text] [--category name] [--examples] [--json]
+api library.asdb [--json] (list top-level functions without executing the file)
+api [name ...] [--search text] [--category name] [--examples] [--json]
 check source.asdb
 compile source.asdb [-o file.py] (default stdout)
 run source.asdb [--input base.blend] [--output new.blend] [--blender path] [--keep file.py] [--threads N] [--stream]
@@ -616,9 +617,25 @@ async function main() {
     }
     return;
   }
+  if (cmd === "api" && file?.endsWith(".asdb")) {
+    allowed(v);
+    if (extra.length) throw Error("Expected one .asdb library");
+    const methods = signatures(readFileSync(file, "utf8"));
+    return console.log(
+      v.json
+        ? JSON.stringify(methods)
+        : methods.map((e) => e.signature).join("\n"),
+    );
+  }
   if (cmd === "api") {
     const source = readFileSync(runtime, "utf8");
-    const entries = api(source, file, v.category, v.search);
+    const entries = api(
+      source,
+      file ? [file, ...extra] : [],
+      v.category,
+      v.search,
+    );
+    const details = v.examples || (file && entries.length === 1);
     if (!entries.length)
       throw Error("Unknown API " + (file ?? v.search ?? v.category));
     return console.log(
@@ -628,7 +645,7 @@ async function main() {
             .map(
               (e) =>
                 e.signature +
-                (file || v.examples ? "\n" + e.details + "\n" + e.example : ""),
+                (details ? "\n" + e.details + "\n" + e.example : ""),
             )
             .join("\n"),
     );
@@ -639,7 +656,12 @@ async function main() {
     !["run", "check", "compile"].includes(cmd)
   )
     throw Error(help);
-  const { code, map } = compile(readFileSync(file, "utf8"), !v["no-lib"]);
+  const { code, map } = compile(
+    readFileSync(file, "utf8"),
+    !v["no-lib"],
+    false,
+    file,
+  );
   if (cmd === "check") return console.log("Syntax OK");
   const dest = cmd === "compile" ? v.o : v.keep;
   if (dest) {

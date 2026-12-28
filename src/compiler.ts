@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
 import { native, pythonCheck } from "./native.js";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 type Token = {
   v: string;
   line: number;
@@ -161,6 +169,22 @@ function join(p: string[]) {
     )
     .join("");
 }
+// Show only the public surface of a library. Preserve DSL units and defaults.
+export function signatures(source: string) {
+  return parse(lex(source)).flatMap(({ head, body }) => {
+    const [keyword, name, ...args] = head;
+    if (!body || keyword.v !== "fn" || !name || name.v.startsWith("_"))
+      return [];
+    let signature = name.v;
+    for (const [i, { v }] of args.entries()) {
+      // Separate adjacent words without expanding the DSL defaults.
+      if (i && /^\w/.test(v) && /\w$/.test(args[i - 1].v)) signature += " ";
+      signature += v;
+    }
+    return [{ name: name.v, signature, line: keyword.line }];
+  });
+}
+
 // A component declares inputs by name. The runtime owns the corresponding
 // Blender IDs, while the compiler only orders functions and fingerprints code.
 function component(node: Statement) {
@@ -207,7 +231,105 @@ function componentOrder(nodes: Statement[]) {
   return [...ordered].map((name) => ({ name, ...definitions.get(name)! }));
 }
 
-export function compile(source: string, library = true, preload = false) {
+type ModuleRef = { key: string; imports: Set<string> };
+type ModuleSource = { name: string; code: string; map: number[] };
+export type Dependencies = Record<string, string | null>;
+
+// Watch must fingerprint exactly the files the compiler would accept.
+export function moduleSnapshot(path: string) {
+  try {
+    if (realpathSync(path) !== path || !statSync(path).isFile()) return null;
+    const bytes = readFileSync(path);
+    return { bytes, digest: createHash("sha256").update(bytes).digest("hex") };
+  } catch (error) {
+    if (
+      ["ENOENT", "ENOTDIR", "ELOOP"].includes(
+        (error as NodeJS.ErrnoException).code ?? "",
+      )
+    )
+      return null;
+    throw error;
+  }
+}
+
+export function compile(
+  source: string,
+  library = true,
+  preload = false,
+  file?: string,
+  dependencies: Dependencies = {},
+) {
+  // A null key marks a module on the current traversal stack. Completed
+  // modules share one embedded copy even through diamond dependencies.
+  const keys = new Map<string, ModuleRef | null>();
+  const modules: Record<string, ModuleSource> = {};
+  const project = { library, preload, modules, use };
+  let entry: string | undefined;
+  function use(from: string, token: Token, path: string): ModuleRef {
+    if (!library) fail(token, "use requires the runtime");
+    if (!file) fail(token, "use requires an entry file");
+    entry ??=
+      file === "-"
+        ? resolve(realpathSync("."), "stdin.asdb")
+        : realpathSync(file);
+    const root = dirname(entry);
+    const target = resolve(root, dirname(from), path);
+    const name = relative(root, target);
+    if (
+      isAbsolute(path) ||
+      name.split(sep)[0] === ".." ||
+      !name.endsWith(".asdb")
+    )
+      fail(token, "expected a relative .asdb file inside the entry directory");
+    const cached = keys.get(name);
+    if (name === basename(entry) || cached === null)
+      fail(token, "module cycle at " + name);
+    if (cached) return cached;
+    keys.set(name, null);
+    try {
+      const snapshot = moduleSnapshot(target);
+      dependencies[target] = snapshot?.digest ?? null;
+      if (!snapshot)
+        throw Error("expected an existing regular .asdb file without symlinks");
+      const imports = new Set([name]);
+      const { code, map } = generate(
+        snapshot.bytes.toString("utf8"),
+        project,
+        name,
+        imports,
+      );
+      // The compiled body already contains the keys of its dependencies.
+      const key = createHash("sha256")
+        .update(JSON.stringify([name, code]))
+        .digest("hex");
+      modules[key] = { name, code, map };
+      const ref = { key, imports };
+      keys.set(name, ref);
+      return ref;
+    } catch (error) {
+      fail(
+        token,
+        name + ":" + (error instanceof Error ? error.message : error),
+      );
+    }
+  }
+
+  return { ...generate(source, project), dependencies };
+}
+
+type Project = {
+  library: boolean;
+  preload: boolean;
+  modules: Record<string, ModuleSource>;
+  use: (from: string, token: Token, path: string) => ModuleRef;
+};
+
+function generate(
+  source: string,
+  { library, preload, modules, use }: Project,
+  moduleName?: string,
+  imports = new Set<string>(),
+) {
   const tree = parse(lex(source)),
     lines: string[] = [],
     map: number[] = [];
@@ -220,6 +342,21 @@ export function compile(source: string, library = true, preload = false) {
       const { head: h, body } = node;
       const t = h[0],
         k = t.v;
+      if (k === "use" && /^['"]/.test(h[1]?.v ?? "")) {
+        const path = h[1].v.slice(1, -1);
+        if (
+          body ||
+          h.length !== 4 ||
+          h[2].v !== "as" ||
+          !id.test(h[3].v) ||
+          path.includes("\\")
+        )
+          fail(t, 'expected use "file.asdb" as name');
+        const ref = use(moduleName ?? ".", t, path);
+        for (const name of ref.imports) imports.add(name);
+        emit(pad + h[3].v + ' = __asdb_use("' + ref.key + '")', t.line);
+        continue;
+      }
       if (component(node)) fail(t, "components must be top-level");
       if (t.raw) {
         t.raw.forEach(([s, keep], i) =>
@@ -303,6 +440,8 @@ export function compile(source: string, library = true, preload = false) {
   const usesRuntime = library && tree.some((n) => !n.head[0].raw);
   const index = tree.findIndex(component);
   const components = index < 0 ? [] : componentOrder(tree.splice(index));
+  if (components.length && moduleName)
+    fail(components[0].node.head[0], "declare components in the entry file");
   if (components.length && !library)
     fail(components[0].node.head[0], "components require the runtime");
   // Keep module docstrings and future imports before helper definitions.
@@ -313,33 +452,53 @@ export function compile(source: string, library = true, preload = false) {
     )
   )
     walk(tree.splice(0, 1));
-  if (usesRuntime && !preload) {
+  if (usesRuntime && !preload && !moduleName) {
     const runtime = readFileSync(
       new URL("../runtime.py", import.meta.url),
       "utf8",
     );
     for (const l of runtime.split("\n")) emit(l, 0);
   }
+  const startOfUserCode = lines.length;
   walk(tree);
   if (components.length) {
     const prelude = lines.filter((_, i) => map[i]).join("\n");
     const entries = [];
+    const preludeImports = imports;
+    const users = new Map<string, string[]>();
     for (const { name, node, deps } of components) {
       const start = lines.length;
       const fn = "__asdb_build_" + name;
       emit("def " + fn + "():", node.head[0].line);
+      imports = new Set(preludeImports);
       walk(node.body!, "    ");
+      for (const path of imports) {
+        if (!users.has(path)) users.set(path, []);
+        users.get(path)!.push(name);
+      }
       const digest = createHash("sha256")
         .update(JSON.stringify([prelude, deps, lines.slice(start)]))
         .digest("hex");
       entries.push(`("${name}",${JSON.stringify(deps)},"${digest}",${fn})`);
     }
+    const shared = [...users.values()].filter((group) => group.length > 1);
     emit(
       "__asdb_result__ = _rebuild([" +
         entries.join(",") +
-        '], globals().get("__asdb_options__", {}))',
+        '], globals().get("__asdb_options__", {})' +
+        (shared.length ? ", " + JSON.stringify(shared) : "") +
+        ")",
       components[0].node.head[0].line,
     );
+  }
+  if (!moduleName && Object.keys(modules).length) {
+    const table = JSON.stringify(modules);
+    lines.splice(
+      startOfUserCode,
+      0,
+      "__asdb_use = _module_loader(" + table + ")",
+    );
+    map.splice(startOfUserCode, 0, 0);
   }
   const code = lines.join("\n") + "\n";
   const r = pythonCheck(
@@ -358,5 +517,10 @@ except SyntaxError as e: print(e.lineno,e.offset,e.msg);sys.exit(1)`,
         (msg.join(" ") || r.error || r.stderr),
     );
   }
-  return { code, map, usesRuntime, components: components.map((c) => c.name) };
+  return {
+    code,
+    map,
+    usesRuntime,
+    components: components.map((c) => c.name),
+  };
 }

@@ -1,0 +1,56 @@
+oak = material(#b56841)
+ink = material(#213748)
+brass = material(#e7a351,metallic:.75)
+ivory = material(#ffe5b9)
+glass = material(#4da6ad,rough:.23)
+keyMeshes = dict()
+
+fn calculator(desk,pos) {
+    body = group("Calculator",pos,parent:desk,rotation:(0,0,-7deg))
+    box(194mm,254mm,42mm,parent:body,name:"Shell",at:(0,0,22mm),corner:21mm,bevel:5mm,material:ivory)
+    box(151mm,52mm,9mm,parent:body,name:"LCD",at:(0,81mm,45mm),material:glass,bevel:3mm)
+    for row in range(4) {
+        for col in range(4) {
+            paint = ink
+            if col == 3 { paint = brass }
+            box(31mm,28mm,16mm,name:"Key",parent:body,at:((col-1.5)*41mm,24mm-row*39mm,54mm),
+                material:paint,bevel:4mm,segments:2,cache:keyMeshes)
+        }
+    }
+    return body
+}
+
+fn workstation(width,depth) {
+    desk = group("Workstation")
+    box(width,depth,6cm,name:"Top",parent:desk,at:(0,0,73cm),corner:6cm,bevel:8mm,material:oak)
+    for side in [-1,1] {
+        x = side*width/4
+        front = box(width/2-6cm,5cm,13cm,name:"Drawer",parent:desk,at:(x,5cm-depth/2,63cm),material:oak,bevel:9mm)
+        grainUV(front,sheet:(1.8m,1.12m))
+        curve([(-8cm,-2cm,0),(-6cm,-6cm,0),(6cm,-6cm,0),(8cm,-2cm,0)],
+              parent:front,name:"Pull",material:brass,radius:8mm,bezier:True,caps:True)
+        for end in [-1,1] {
+            y = end*(depth/2-9cm)
+            rod((2*x-side*6cm,y,0),(2*x-side*14cm,y,70cm),28mm,parent:desk,name:"Leg",material:ink)
+        }
+    }
+    calculator(desk,(width/4,-8cm,76cm))
+    screen = group("Monitor",(0,15cm,76cm),parent:desk)
+    part(cylinder(13cm,2cm),screen,at:(0,0,1cm),material:ink,name:"Foot",bevel:4mm)
+    rod((0,0,2cm),(0,0,30cm),2cm,parent:screen,material:brass)
+    box(66cm,5cm,39cm,parent:screen,at:(0,0,34cm),corner:2cm,material:ink,bevel:1cm)
+    box(62cm,1cm,35cm,parent:screen,at:(0,-25mm,34cm),material:glass,bevel:3mm)
+    return desk
+}
+
+if __name__ == "__main__" {
+    floorTile = lookup("Cube")
+    floorTile.scale = (12,12,4cm)
+    floorTile.location = (0,0,-4cm)
+    replaceMaterial(floorTile,material(#d0bca5))
+    first = workstation(1.6m,80cm)
+    first.location = (-95cm,0,0)
+    second = variant(first,at:(95cm,0,0),name:"Workstation B")
+    light((-2,-2,4),350,type:"AREA",size:3,target:(0,0,70cm))
+    camera((2.8,-4.9,3.3),target:(0,0,65cm),lens:50)
+}

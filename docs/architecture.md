@@ -16,7 +16,13 @@ The CLI loads inspection.py, review.py and delivery.py through worker.py. Live r
 
 Profiles, paths and surfaces are callables, sections are XY sequences, and authored meshes, materials, armatures and Actions use native Blender types. No new grammar, object bridge or compiler dispatch is needed. The agent can prototype an operation in a Python block or locally imported module before extracting a reusable helper. Scene-specific proportions, attachment points and gait math live in the example. Intent search in src/api.ts ranks runtime signatures, descriptions and a small local keyword index.
 
-Standalone scripts embed all helpers so imports, closures and dynamic lookups work without a module loader. This increases the generated size for even a short mixed script. The runtime preserves public input bindings already supplied by hosts calling Python `exec`. It registers the documented helpers as an in-process `asdblend` module with dedicated globals. Sibling modules can keep calling `ab.grid` after a local script shadows `mesh`. As with any Python module, assigning a helper name in a script can shadow it. Use unique variable names. Live workers keep helper globals separate from each fresh edit namespace. Pure Python and `--no-lib` builds skip injection.
+Standalone mixed scripts embed all helpers so closures and dynamic lookups work without an installed helper package. This increases the generated size for even a short mixed script. The runtime preserves public input bindings already supplied by hosts calling Python `exec`. It registers the documented helpers as an in-process `asdblend` module with dedicated globals. Sibling modules can keep calling `ab.grid` after a local script shadows `mesh`. As with any Python module, assigning a helper name in a script can shadow it. Use unique variable names. Live workers keep helper globals separate from each fresh edit namespace. Pure Python and `--no-lib` builds skip injection.
+
+## Local .asdb libraries
+
+The compiler resolves literal `use` paths from the importing file and confines them to the real entry directory. It embeds each library once with a source line map. A library key hashes its relative path and generated code, which includes the keys of nested imports. Changing a nested function therefore changes the fingerprint of each builder that uses it.
+
+The runtime loads a library into its own namespace on first use and caches it for one execution. The compiler groups builders by their direct and indirect imports. The rebuild planner propagates changes in both directions within each group so a partial edit cannot split a shared material across two library instances. Only declared component dependencies determine build order. See [the material identity regression](../tests/modules.mjs).
 
 ## Optional live worker
 

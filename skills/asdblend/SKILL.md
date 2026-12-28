@@ -1,34 +1,37 @@
 ---
 name: asdblend
-description: Use asdblend to build or revise editable Blender scenes, write .asdb scripts, inspect .blend files, or compare rendered views and animation from the terminal.
+description: Use asdblend to model editable Blender scenes, build reusable .asdb parts, revise .blend files, or inspect and compare renders and animation from the terminal.
 ---
 
-Run `asdblend --version` and `asdblend doctor`. In an asdblend checkout use `pnpm install --frozen-lockfile && pnpm build` and substitute `./dist/cli.js` throughout. A global CLI can be older. Otherwise install with `brew install dante-teo/tap/asdblend` and install Blender separately. Set BLENDER and PYTHON to executable paths if needed.
+Use the project's CLI. In the asdblend checkout run `pnpm install --frozen-lockfile && pnpm build` and substitute `./dist/cli.js` throughout. Otherwise use the installed CLI. On macOS install with `brew install dante-teo/tap/asdblend` if needed. Blender is separate. Check `asdblend doctor` and `asdblend --help` once. Run only trusted code.
 
-## Choose a starting point
+## Choose the shortest edit
 
-- **Existing project** — Run `asdblend inspect base.blend --find "*name*" --json` with a relevant pattern. Narrow with `--object NAME --fields origin,bounds,keys`. Use actual names, check shared data and preserve the original.
-- **New scene** — Omit `--input`. Blender starts with Cube, Light and Camera. Start with a [working script](references/examples.md).
-- **Repeated revisions** — Use a [live session](references/live.md). Checkpoint before editing, compare the same view and save a new file before stopping. Only stop sessions you started.
+- **Existing source** — Find the entry and relevant modules. If help lists `api library.asdb`, run `asdblend api parts.asdb --json` for public functions, defaults and line numbers. Read the implementation you need to change. Reuse the rest with `use "parts.asdb" as kit`.
+- **New set** — Start in .asdb. Use [local coordinates and reusable parts](references/products.md) for furniture, buildings and props. For larger sets follow the [two-file example](references/modules.md). For a small edit see [single-file examples](references/examples.md).
+- **Existing .blend** — Inspect actual names with `asdblend inspect base.blend --find "*name*" --json`. Check [shared data](references/api.md) before changing meshes or materials. Preserve the original.
+- **Repeated revisions** — Use [watch or a live session](references/live.md). Checkpoint before editing. Save a new file before stopping a session you started.
 
-## Make and verify the edit
+## Before writing Python
 
-Find operations with `asdblend api --search "camera path"`, then read `asdblend api NAME`. Use `name:value` in .asdb calls. Define missing operations or import sibling modules inside a standalone `py { ... }` block using ordinary Python. Run only trusted inputs.
+Search by intent with `asdblend api --search "rounded drawer"`. Read one example with `asdblend api box`. On builds supporting multiple names, `asdblend api group box curve` returns just signatures. Use [units, loops and functions](references/syntax.md) for layout, `preset` for repeated defaults and `variant` for copies. Prefer existing project helpers over duplicate wrappers.
+
+Keep working Python integrations. For missing operations or custom checks, isolate the gap in a standalone `py { ... }` block and call it from .asdb. If a command is unavailable, check the installed API and use supported operations.
+
+## Verify in Blender
 
 ```sh
 asdblend check edit.asdb
-asdblend run edit.asdb --input base.blend --threads 1 --output candidate.blend
+asdblend run edit.asdb --threads 1 --output candidate.blend
 asdblend inspect candidate.blend --object Cube --fields bounds,keys --json
 asdblend preview candidate.blend --size 96 -o proof.png
 ```
 
-Replace Cube with the edited object. Use fresh paths. Check validates syntax only. Reopen the saved data and review the proof at matching camera, frame and lighting. For failures see [diagnostics](references/troubleshooting.md).
+Add `--input base.blend` to run for an existing scene. Use fresh paths and the actual object name. Check validates syntax only. Confirm the requested change in saved data and compare the same camera, frame and lighting. See [diagnostics](references/troubleshooting.md).
 
-## Read by task
+## Other tasks
 
-- [Syntax, units and masks](references/syntax.md) · [API conventions and shared data](references/api.md)
-- [Modeling, clothing, hair and rigs](references/procedural.md) (0.4+)
-- [Imports, animation checks, multiple scenes and render recovery](references/production.md) (0.5+)
-- [Camera moves, focus, timing and MP4 previews](references/cinema.md) (0.6+)
-- [Assemblies, finishes, labels and SVG](references/products.md) (0.7+)
-- [Visibility, sound, project bundles and frame handoff](references/reliability.md) (0.8+)
+- [Procedural shapes, clothing, hair and rigs](references/procedural.md)
+- [Python imports, animation checks and multiple scenes](references/production.md)
+- [Camera moves, focus, timing and MP4](references/cinema.md)
+- [Visibility, sound, bundles and delivery](references/reliability.md)

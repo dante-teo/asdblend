@@ -9,8 +9,7 @@ import {
   session,
   type Options,
 } from "./session.js";
-
-type Inputs = Record<string, string | null>;
+import { moduleSnapshot, type Dependencies } from "./compiler.js";
 
 function fingerprint(path: string) {
   try {
@@ -24,6 +23,12 @@ function fingerprint(path: string) {
       return null;
     throw error;
   }
+}
+
+function refresh(files: Dependencies, read: (file: string) => string | null) {
+  return Object.fromEntries(
+    Object.keys(files).map((file) => [file, read(file)]),
+  );
 }
 
 // Poll the file's contents so editor rename-on-save and timestamp granularity
@@ -61,18 +66,21 @@ export async function watch(file: string, options: Options, blender: string) {
     if (typeof pid !== "number" || !pid) throw Error("No worker PID");
     active = true;
     let previous: string | undefined,
-      imports: Inputs = {},
+      imports: Dependencies = {},
+      modules: Dependencies = {},
       pending: string | undefined,
       missing = false;
     while (!stopping) {
       await delay(120);
       if (stopping) break;
       process.kill(pid, 0);
-      let source: string, inputs: Inputs;
+      let source: string, inputs: Dependencies, libraries: Dependencies;
       try {
         source = readFileSync(path, "utf8");
-        inputs = Object.fromEntries(
-          Object.keys(imports).map((file) => [file, fingerprint(file)]),
+        inputs = refresh(imports, fingerprint);
+        libraries = refresh(
+          modules,
+          (file) => moduleSnapshot(file)?.digest ?? null,
         );
         missing = false;
       } catch (error) {
@@ -81,13 +89,12 @@ export async function watch(file: string, options: Options, blender: string) {
         pending = undefined;
         continue;
       }
-      const snapshot = JSON.stringify([source, inputs]);
+      const snapshot = JSON.stringify([source, inputs, libraries]);
       if (snapshot !== pending) {
         pending = snapshot;
         continue;
       }
       if (snapshot === previous) continue;
-      previous = snapshot;
       revision++;
       const edit: Options = { ...settings, atomic: true };
       if (options.preview && revision > 1) {
@@ -100,9 +107,14 @@ export async function watch(file: string, options: Options, blender: string) {
           preview.slice(suffix);
       }
       let compiled;
+      const attempted: Dependencies = {};
       try {
-        compiled = compileEdit(path, source, edit);
+        compiled = compileEdit(path, source, edit, attempted);
+        modules = compiled.dependencies;
       } catch (error) {
+        // Keep failed and missing dependencies so fixing just the module retries.
+        modules = { ...libraries, ...attempted };
+        previous = JSON.stringify([source, inputs, modules]);
         report(error);
         continue;
       }
@@ -124,7 +136,7 @@ export async function watch(file: string, options: Options, blender: string) {
       // Compare the next poll with the bytes Blender actually compiled.
       // Saves made while the worker was busy must trigger another revision.
       imports = reply.imports ?? inputs;
-      previous = JSON.stringify([source, imports]);
+      previous = JSON.stringify([source, imports, modules]);
       display(reply, !!options.json, report);
     }
   } finally {

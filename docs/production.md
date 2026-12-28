@@ -4,6 +4,32 @@ The [compass example](../examples/workshop.asdb) uses one set of objects in two 
 
 ![Three compass positions in the Tall and Wide scenes](workshop.png)
 
+## Reuse .asdb files
+
+In this checkout, [studio.asdb](../examples/studio.asdb) uses [office.asdb](../examples/office.asdb) and [chair.asdb](../examples/chair.asdb) directly. Each also runs as a standalone design. Inspect public top-level `fn` signatures without executing the library, then run the composition.
+
+```sh
+./dist/cli.js api examples/chair.asdb --json
+./dist/cli.js check examples/studio.asdb
+./dist/cli.js watch examples/studio.asdb --start --stop --threads 1 --explain --json
+```
+
+In a copy of the examples, change the wheel radius in `chair.asdb`. On the next successful revision, `seats` should rebuild while `desks` and `stage` stay intact. Stop the example with Ctrl-C.
+
+For a smaller entry beside `chair.asdb`, supply your own fabric and wheel count.
+
+```asdb
+use "chair.asdb" as seats
+fabric=material(#3e7d72)
+guest=seats.chair(fabric,spokes:6,tilt:-6deg)
+```
+
+- Paths are literal, relative to the importing file. Use forward slashes. Keep all .asdb modules within the entry directory. A symlinked entry resolves from its real directory. Cycles and symlinks in module paths are rejected. `exec -` uses the current directory. Python's `--import-root` applies separately.
+- Each module has its own names and the standard helpers. Pass scene objects and parameters explicitly. Top-level code runs once per execution on first use. Multiple aliases share that instance. Guard demo setup with `if __name__ == "__main__" { ... }`. In a module, `__file__` and `__name__` are its path relative to the entry directory. This is trusted Blender code.
+- Define components in the entry. Use a library inside the component that needs it. A module change invalidates its consumers and their dependents. Top-level uses belong to the shared prelude and affect all components. Components importing the same module directly or indirectly rebuild together, even for a targeted edit or a function-only library. This preserves the identity of materials created on first use. Keep independent libraries separate for smaller rebuilds. Declare dependencies and use lookup for data passed between components.
+- `check` follows all literal uses, including those inside functions. `compile` embeds the compiled .asdb dependencies in one Python file. Ordinary Python imports and external assets still need their own files. `bundle` includes and verifies module sources. `use` needs the standard runtime. Pure Python-only scripts remain independent.
+- `api file.asdb` lists public top-level DSL functions and defaults in source order. JSON adds declaration lines. It skips underscore-prefixed functions, nested functions, Python blocks and imported names. It does not execute the file or validate dependencies. Run `check` for syntax validation.
+
 ## Iterate on imported code
 
 ```sh
@@ -16,7 +42,7 @@ asdblend watch compass-src/workshop.asdb --start --threads 1 --session dial \
 Wait for `test.png`, then change `BRASS` in `compass-src/dial.py` and save it. The next revision runs the entry again and writes `test-0002.png`. Inspect the event's `imports` and `changedImports` paths. In a second terminal in the same working directory, run `asdblend session save draft.blend --session dial`. Stop watch with Ctrl-C, then run `asdblend session stop --session dial`. To repeat a manual edit with fresh imports, use `asdblend exec edit.asdb --reload` in a running session. This includes an atomic recovery snapshot.
 
 - Watch reads local Python source on every revision. It recognizes transitive package imports, same-size saves, deleted sources, missing modules and syntax errors. Fixing an imported file alone can recover the build. Ordinary `exec` keeps Python's module cache. Watch and `exec --reload` temporarily set aside conflicting cached project modules and their package children. Avoid naming project modules after Blender or standard library modules.
-- The default root is the entry directory. For `shots/main.asdb` importing `shared/look.py`, pass `--import-root .` from the project root. The directory must contain the entry. It follows the entry directory on the import path. This flag implies `--reload` on `exec`. Use `watch --no-imports` for entry-only watching.
+- The default root is the entry directory. For `shots/main.asdb` importing `shared/look.py`, pass `--import-root .` from the project root. The directory must contain the entry. It follows the entry directory on the import path. This flag implies `--reload` on `exec`. Use `watch --no-imports` to ignore Python imports. Explicit .asdb dependencies still participate in compilation and watching.
 - A watcher refreshes selected components on attachment and after imported source changes. Entry-only revisions still reuse clean components. If a build fails or reuses a component, the worker keeps watching its previous imports until a complete rebuild. `--explain` distinguishes import refreshes from source edits.
 - The watcher tracks imported local `.py` files. External packages, native extensions, subprocesses, image data, arbitrary file reads and persistent callbacks need separate handling. Restart after changes to those dependencies or code registering global handlers. Rollback restores scene data. Python side effects outside Blender can persist.
 

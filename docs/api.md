@@ -4,6 +4,10 @@ Use `asdblend api` for signatures, `asdblend api NAME` for an example, or add `-
 
 ## Finding a helper
 
+Run `asdblend api path/to/library.asdb` for public top-level DSL function signatures without loading Blender. Add `--json` for names and line numbers. See [local modules](production.md#reuse-asdb-files).
+
+Use `asdblend api preset box curve` for several signatures in request order. Add `--examples` to include details and examples. Single names still show full help. JSON returns complete entries.
+
 In a mixed program a sibling Python module can use `import asdblend as ab` and call `ab.grid(..., collection=group)`. See the [production guide](production.md) for examples and scope.
 
 ```sh
@@ -17,11 +21,11 @@ Categories are `values`, `scene`, `geometry`, `spatial`, `animation`, `camera`, 
 
 ## Editing a weighted region
 
-This example moves one vertex by 2 mm and another by 1 mm in local coordinates. The Python block creates a normal dictionary that the DSL passes directly to `region`.
+This example moves one vertex by 2 mm and another by 1 mm in local coordinates. Use `dict` with index and weight pairs to pass a sparse selection to `region`.
 
 ```text
 o = sphere(1)
-py { weights = {0: 1.0, 1: 0.5} }
+weights = dict([(0,1.0),(1,0.5)])
 region(o,"tip",weights)
 lift = displace(o@tip,2mm,key:"Lift")
 lift.value = .5
@@ -43,6 +47,15 @@ sRGB #RRGGBB to linear RGBA tuple. Pure.
 
 ```text
 c = rgb("#ff8040")
+```
+
+## preset(fn, /, *args, **defaults)
+
+Return a callable with fixed leading arguments and overridable keyword defaults. Works with helpers and user functions. Values are captured by reference.
+
+```text
+shelf=preset(box,90cm,30cm,2cm,parent:group("Rack"),bevel:2mm)
+for z in range(4) { shelf(at:(0,0,z*35cm)) }
 ```
 
 ## load(path)
@@ -113,12 +126,12 @@ region(o,"tip",[0])
 displace(o@tip,1mm,key:"Lift")
 ```
 
-## curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None, collection=None)
+## curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None, collection=None, *, name='Path', parent=None, at=(0,0,0), rotation=(0,0,0), material=None, bezier=False, resolution=None, bevelResolution=None, caps=False)
 
-Link POLY curve Object from XYZ triples with bevel radius in local BU. Fill flattens to XY. Extrude each side in BU. Optional curve profile overrides radius. Return Object.
+Editable POLY or auto-handle Bezier curve from local XYZ points, radius and extrusion in BU. Fill flattens Z. Optional profile overrides radius. Set path resolution, bevel resolution and end caps. Return Object.
 
 ```text
-c=curve([(0,0,0),(1,0,1)])
+cable=curve([(0,0,0),(.5,0,.2),(1,0,0)],radius:4mm,bezier:True,caps:True)
 ```
 
 ## tex(path, space)
@@ -536,12 +549,63 @@ Link and return native mesh Object from local XYZ BU and zero-based index tuples
 o=mesh([(0,0,0),(1,0,0),(0,1,0)],faces:[(0,1,2)])
 ```
 
-## box(width, depth, height, collection=None)
+## group(name, at=(0,0,0), parent=None, rotation=(0,0,0), collection=None)
 
-Link centered XYZ box in BU with unit scale. Return Object.
+Start an editable Empty at local XYZ with XYZ Euler radians. New children inherit the parent's sole collection unless overridden. Return Object.
 
 ```text
-o=box(4m,2m,85cm)
+desk=group("Desk",at:(2m,0,0),rotation:(0,0,30deg))
+```
+
+## part(obj, parent, at=(0,0,0), rotation=(0,0,0), name=None, material=None, bevel=0, segments=3, collection=None)
+
+Place a fresh unparented Object in a group. Set local position and XYZ Euler rotation in radians and move its single collection link. Optional first Material and mesh bevel in BU. Return the same Object.
+
+```text
+desk=group("Desk")
+knob=part(sphere(),desk,at:(0,-30cm,60cm),name:"Pull")
+```
+
+## box(width, depth, height, collection=None, *, name='Box', parent=None, at=(0,0,0), rotation=(0,0,0), material=None, bevel=0, segments=3, corner=0, cache=None)
+
+Centered XYZ box in BU. Set local position, Euler radians, Material, XY corner radius and editable edge bevel. Pass a fresh dict per build to share meshes by dimensions, corner and Material, including subsequent UV edits. Return Object.
+
+```text
+desk=group("Desk")
+top=box(120cm,60cm,4cm,name:"Top",parent:desk,at:(0,0,74cm),material:material(#845835),bevel:4mm)
+```
+
+## grainUV(obj, sheet=(1,1), offset=(.5,.5), limit=(1,1), name='Grain')
+
+Map each axis-aligned box face with U along its longer edge in mesh space. Sheet size in BU, offset within unused space and maximum UV span in (0,1]. Return a new UV layer. Refuse shared or already named data.
+
+```text
+plank=box(1,.2,.04)
+grainUV(plank,sheet:(2m,1m))
+```
+
+## rod(start, end, radius, vertices=16, *, name='Rod', parent=None, material=None, bevel=0, segments=3, collection=None)
+
+Capped cylinder between two parent-local XYZ endpoints in BU, smooth sides and editable bevel. Return mesh Object with midpoint origin.
+
+```text
+rail=rod((0,0,0),(1,0,.5),2cm,bevel:2mm)
+```
+
+## disk(radius, height, vertices=24, *, name='Disk', parent=None, at=(0,0,0), rotation=(0,0,0), material=None, bevel=0, segments=3, collection=None)
+
+Centered solid cylinder along local Z in BU, flat ends, smooth sides and editable edge bevel. Return mesh Object.
+
+```text
+hub=disk(10cm,8cm,at:(0,0,12cm),bevel:3mm)
+```
+
+## ring(radius, thickness, vertices=32, *, name='Ring', parent=None, at=(0,0,0), rotation=(0,0,0), material=None, collection=None)
+
+Editable closed XY curve. Centerline radius and circular tube radius (thickness) in BU. Return curve Object.
+
+```text
+rim=ring(20cm,5mm,rotation:(90deg,0,0))
 ```
 
 ## plane(width, depth, collection=None)
@@ -657,12 +721,12 @@ Join ascending elliptical rings (z,rx,ry) or (x,y,z,rx,ry) in local BU with quad
 head=loft([(0,.4,.3),(.6,.6,.5),(1,.2,.2)],resolution:48)
 ```
 
-## ellipsoid(radii, center=(0,0,0), segments=32, name='Ellipsoid', collection=None)
+## ellipsoid(radii, center=(0,0,0), segments=32, name='Ellipsoid', collection=None, *, parent=None, rotation=(0,0,0), material=None, smooth=False)
 
-Create unit-scale UV mesh Object at center with XYZ radii in BU.
+Create active unit-scale UV mesh with one radius or XYZ radii in BU. Center and Euler rotation are parent-local. Return Object.
 
 ```text
-eye=ellipsoid((12mm,11mm,12mm))
+wheel=ellipsoid((5cm,3cm,5cm),(0,0,5cm),smooth:True)
 ```
 
 ## near(obj, center, radius, falloff='smooth', space='local')
@@ -921,9 +985,9 @@ Join ascending (z,XY section) rings with quads. Match seams at first points. Equ
 hull=loftProfiles([(0,ellipse(.4,.3)),(1,roundedRect(.6,.5,.1))],resolution:48)
 ```
 
-## revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution', collection=None)
+## revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution', collection=None, *, parent=None, at=(0,0,0), rotation=(0,0,0), material=None, bevel=0, segments=3, smooth=False)
 
-Lathe (radius,z) pairs about +Z from +X in radians. Use bottom-to-top order. Endpoints may lie on the axis. Full turns weld the seam, partial turns can cap both cuts. Return mesh Object.
+Lathe (radius,z) pairs about +Z from +X in radians. Use bottom-to-top order. Endpoints may lie on the axis. Full turns weld the seam, partial turns can cap both cuts. Optional local placement, bevel and smooth sides with flat horizontal faces. Return mesh Object.
 
 ```text
 vase=revolve([(0,0),(.3,0),(.4,.3),(.2,.6)],caps:False)

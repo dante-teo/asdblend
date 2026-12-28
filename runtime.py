@@ -33,6 +33,13 @@ def rgb(hexcode):
     return tuple(map(convert, (1, 3, 5))) + (1.,)
 
 
+def preset(fn, /, *args, **defaults):
+    """Return a callable with fixed leading arguments and overridable keyword defaults. Works with helpers and user functions. Values are captured by reference. | shelf=preset(box,90cm,30cm,2cm,parent:group("Rack"),bevel:2mm)
+for z in range(4) { shelf(at:(0,0,z*35cm)) }"""
+    from functools import partial
+    return partial(fn,*args,**defaults)
+
+
 def _asset_path(path):
     # An SVG import leaves only native curves. Record its source, as well
     # as images, fonts and sounds, while a portable project is being built.
@@ -156,10 +163,22 @@ def _apply_deltas(obj, changes, key):
     return result
 
 
-def curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None, collection=None):
-    """Link POLY curve Object from XYZ triples with bevel radius in local BU. Fill flattens to XY. Extrude each side in BU. Optional curve profile overrides radius. Return Object. | c=curve([(0,0,0),(1,0,1)])"""
-    target = _collection(collection)
-    data = _b.data.curves.new('Path','CURVE')
+def curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None, collection=None, *, name='Path', parent=None, at=(0,0,0), rotation=(0,0,0), material=None, bezier=False, resolution=None, bevelResolution=None, caps=False):
+    """Editable POLY or auto-handle Bezier curve from local XYZ points, radius and extrusion in BU. Fill flattens Z. Optional profile overrides radius. Set path resolution, bevel resolution and end caps. Return Object. | cable=curve([(0,0,0),(.5,0,.2),(1,0,0)],radius:4mm,bezier:True,caps:True)"""
+    target,place_object = _placement(parent,collection,at,rotation,material)
+    if resolution is not None:
+        _count(resolution,1)
+    if bevelResolution is not None:
+        _count(bevelResolution,0)
+    points = [_xyz(p) for p in points]
+    if not points:
+        raise ValueError('Expected curve points')
+    data = _b.data.curves.new(name,'CURVE')
+    if resolution is not None:
+        data.resolution_u = resolution
+    if bevelResolution is not None:
+        data.bevel_resolution = bevelResolution
+    data.use_fill_caps = caps
     data.dimensions = '2D' if fill else '3D'
     if fill:
         data.fill_mode = 'BOTH'
@@ -168,15 +187,20 @@ def curve(points, radius=.01, closed=False, fill=False, extrude=0, profile=None,
         data.bevel_mode = 'OBJECT'
         data.bevel_object = profile
     data.bevel_depth = radius
-    spline = data.splines.new('POLY')
+    spline = data.splines.new('BEZIER' if bezier else 'POLY')
     spline.use_cyclic_u = closed or fill
-    spline.points.add(len(points)-1)
-    for p,co in zip(spline.points, points):
-        x, y, z = co
-        p.co = (x, y, 0 if fill else z, 1)
-    obj = _b.data.objects.new('Path',data)
+    controls = spline.bezier_points if bezier else spline.points
+    controls.add(len(points)-1)
+    for p,(x,y,z) in zip(controls,points):
+        co = (x,y,0 if fill else z)
+        if bezier:
+            p.co = co
+            p.handle_left_type = p.handle_right_type = 'AUTO'
+        else:
+            p.co = (*co,1)
+    obj = _b.data.objects.new(name,data)
     target.objects.link(obj)
-    return obj
+    return place_object(obj)
 
 
 # Category: material
@@ -1978,9 +2002,9 @@ def _creation_layer(collection):
     pending = [view.layer_collection]
     while pending:
         layer = pending.pop()
-        if not layer.is_visible:
-            continue
-        if layer.collection==target:
+        # On reopen Blender can report the master layer as invisible while
+        # its children are visible. Test the target, not the whole subtree.
+        if layer.collection==target and layer.is_visible:
             previous = view.active_layer_collection
             try:
                 view.active_layer_collection = layer
@@ -2005,10 +2029,150 @@ def mesh(vertices, faces=(), edges=(), name='Mesh', collection=None):
     return o
 
 
-def box(width, depth, height, collection=None):
-    """Link centered XYZ box in BU with unit scale. Return Object. | o=box(4m,2m,85cm)"""
-    return mesh([(x*width/2,y*depth/2,z*height/2) for z in (-1,1) for x,y in ((-1,-1),(1,-1),(1,1),(-1,1))],
-                [(3,2,1,0),(4,5,6,7)] + [(i,(i+1)%4,4+(i+1)%4,4+i) for i in range(4)],name='Box',collection=collection)
+def _placement(parent, collection, at, rotation, material=None, edge=0, segments=3):
+    if parent is not None:
+        if not isinstance(parent,_b.types.Object):
+            raise ValueError('Expected an Object parent')
+        if collection is None:
+            owners = parent.users_collection
+            if len(owners)!=1:
+                raise ValueError('Specify collection for a parent without exactly one collection')
+            collection = owners[0]
+    if material is not None and not isinstance(material,_b.types.Material):
+        raise ValueError('Expected a Material')
+    if not _math.isfinite(edge) or edge<0:
+        raise ValueError('Expected a nonnegative finite bevel width')
+    if edge:
+        _count(segments,1)
+    position,angles = _xyz(at),_xyz(rotation)
+
+    def place_object(obj, *, shared=False):
+        obj.parent = parent
+        obj.location = position
+        obj.rotation_mode = "XYZ"
+        obj.rotation_euler = angles
+        if material is not None and not shared:
+            assign(obj,material)
+        if edge:
+            bevel(obj,edge,segments)
+        return obj
+
+    return _collection(collection),place_object
+
+
+def group(name, at=(0,0,0), parent=None, rotation=(0,0,0), collection=None):
+    """Start an editable Empty at local XYZ with XYZ Euler radians. New children inherit the parent's sole collection unless overridden. Return Object. | desk=group("Desk",at:(2m,0,0),rotation:(0,0,30deg))"""
+    target,place_object = _placement(parent,collection,at,rotation)
+    o = _b.data.objects.new(name,None)
+    target.objects.link(o)
+    return place_object(o)
+
+
+def part(obj, parent, at=(0,0,0), rotation=(0,0,0), name=None, material=None, bevel=0, segments=3, collection=None):
+    """Place a fresh unparented Object in a group. Set local position and XYZ Euler rotation in radians and move its single collection link. Optional first Material and mesh bevel in BU. Return the same Object. | desk=group("Desk")
+knob=part(sphere(),desk,at:(0,-30cm,60cm),name:"Pull")"""
+    target,place_object = _placement(parent,collection,at,rotation,material,bevel,segments)
+    if not isinstance(obj,_b.types.Object) or obj==parent or obj.parent or len(obj.users_collection)!=1 or not obj.is_editable:
+        raise ValueError('Expected a fresh unparented object in one collection')
+    ancestor = parent
+    while ancestor is not None:
+        if ancestor==obj:
+            raise ValueError('Cannot parent an ancestor to its descendant')
+        ancestor = ancestor.parent
+    if material is not None and (not hasattr(obj.data,'materials') or obj.data.users!=1 or obj.data.materials):
+        raise ValueError('Expected unshared data without materials')
+    if bevel and obj.type!='MESH':
+        raise ValueError('Bevel needs a mesh')
+    previous = obj.users_collection[0]
+    if target!=previous:
+        target.objects.link(obj)
+        previous.objects.unlink(obj)
+    if name is not None:
+        obj.name = name
+    obj.matrix_parent_inverse.identity()
+    return place_object(obj)
+
+
+def box(width, depth, height, collection=None, *, name='Box', parent=None, at=(0,0,0), rotation=(0,0,0), material=None, bevel=0, segments=3, corner=0, cache=None):
+    """Centered XYZ box in BU. Set local position, Euler radians, Material, XY corner radius and editable edge bevel. Pass a fresh dict per build to share meshes by dimensions, corner and Material, including subsequent UV edits. Return Object. | desk=group("Desk")
+top=box(120cm,60cm,4cm,name:"Top",parent:desk,at:(0,0,74cm),material:material(#845835),bevel:4mm)"""
+    target,place_object = _placement(parent,collection,at,rotation,material,bevel,segments)
+    key = (width,depth,height,corner,material)
+    if cache is not None and not isinstance(cache,dict):
+        raise ValueError('Expected a box cache dictionary')
+    if cache is not None and key in cache:
+        data = cache[key]
+        if not isinstance(data,_b.types.Mesh):
+            raise ValueError('Expected a mesh in box cache')
+        o = _b.data.objects.new(name,data)
+        target.objects.link(o)
+        return place_object(o,shared=True)
+    if corner:
+        o = extrude(roundedRect(width,depth,corner),height,name=name,collection=target)
+        for v in o.data.vertices:
+            v.co.z -= height/2
+        o.data.update()
+    else:
+        o = mesh([(x*width/2,y*depth/2,z*height/2) for z in (-1,1) for x,y in ((-1,-1),(1,-1),(1,1),(-1,1))],
+                 [(3,2,1,0),(4,5,6,7)] + [(i,(i+1)%4,4+(i+1)%4,4+i) for i in range(4)],name=name,collection=target)
+    if cache is not None:
+        cache[key] = o.data
+    return place_object(o)
+
+
+def grainUV(obj, sheet=(1,1), offset=(.5,.5), limit=(1,1), name='Grain'):
+    """Map each axis-aligned box face with U along its longer edge in mesh space. Sheet size in BU, offset within unused space and maximum UV span in (0,1]. Return a new UV layer. Refuse shared or already named data. | plank=box(1,.2,.04)
+grainUV(plank,sheet:(2m,1m))"""
+    if obj.type!='MESH' or obj.data.users!=1 or not obj.data.is_editable or name in obj.data.uv_layers:
+        raise ValueError('Expected an editable single-user mesh and fresh UV name')
+    if (any(len(pair)!=2 or not all(map(_math.isfinite,pair)) for pair in (sheet,offset,limit))
+            or min(sheet)<=0 or min(offset)<0 or max(offset)>1 or min(limit)<=0 or max(limit)>1):
+        raise ValueError('Expected positive sheet sizes, normalized offsets and positive limits up to one')
+    data = obj.data
+    if len(data.vertices)!=8 or len(data.polygons)!=6:
+        raise ValueError('Expected an axis-aligned box')
+    bounds = [tuple(sorted(set(v.co[i] for v in data.vertices))) for i in range(3)]
+    if any(len(axis)!=2 for axis in bounds) or any(len(f.vertices)!=4 or max(map(abs,f.normal))<.99999 for f in data.polygons):
+        raise ValueError('Expected an axis-aligned box')
+    size = [hi-lo for lo,hi in bounds]
+    layer = data.uv_layers.new(name=name)
+    for face in data.polygons:
+        axes = sorted((i for i in range(3) if abs(face.normal[i])<.5),key=lambda i:-size[i])
+        for j,i in enumerate(axes):
+            span = min(limit[j],size[i]/sheet[j])
+            for loop in face.loop_indices:
+                point = data.vertices[data.loops[loop].vertex_index].co
+                layer.data[loop].uv[j] = (point[i]-bounds[i][0])/size[i]*span+(1-span)*offset[j]
+    return layer
+
+
+def rod(start, end, radius, vertices=16, *, name='Rod', parent=None, material=None, bevel=0, segments=3, collection=None):
+    """Capped cylinder between two parent-local XYZ endpoints in BU, smooth sides and editable bevel. Return mesh Object with midpoint origin. | rail=rod((0,0,0),(1,0,.5),2cm,bevel:2mm)"""
+    a,b = _xyz(start),_xyz(end)
+    delta = b-a
+    if not delta.length or not _math.isfinite(radius) or radius<=0:
+        raise ValueError('Expected distinct endpoints and positive finite radius')
+    return disk(radius,delta.length,vertices,name=name,parent=parent,at=(a+b)/2,
+                rotation=delta.to_track_quat('Z','Y').to_euler(),material=material,
+                bevel=bevel,segments=segments,collection=collection)
+
+
+def disk(radius, height, vertices=24, *, name='Disk', parent=None, at=(0,0,0), rotation=(0,0,0), material=None, bevel=0, segments=3, collection=None):
+    """Centered solid cylinder along local Z in BU, flat ends, smooth sides and editable edge bevel. Return mesh Object. | hub=disk(10cm,8cm,at:(0,0,12cm),bevel:3mm)"""
+    if not all(_math.isfinite(v) and v>0 for v in (radius,height)):
+        raise ValueError('Expected positive finite radius and height')
+    h = height/2
+    return revolve([(0,-h),(radius,-h),(radius,h),(0,h)],resolution=vertices,caps=False,
+                   name=name,collection=collection,parent=parent,at=at,rotation=rotation,
+                   material=material,bevel=bevel,segments=segments,smooth=True)
+
+
+def ring(radius, thickness, vertices=32, *, name='Ring', parent=None, at=(0,0,0), rotation=(0,0,0), material=None, collection=None):
+    """Editable closed XY curve. Centerline radius and circular tube radius (thickness) in BU. Return curve Object. | rim=ring(20cm,5mm,rotation:(90deg,0,0))"""
+    if not _math.isfinite(thickness) or thickness<=0:
+        raise ValueError('Expected positive finite tube radius')
+    return curve([(x,y,0) for x,y in ellipse(radius,radius,vertices)],thickness,closed=True,
+                 name=name,parent=parent,at=at,rotation=rotation,material=material,collection=collection)
 
 
 def plane(width, depth, collection=None):
@@ -2259,17 +2423,19 @@ def loft(sections, resolution=32, caps=True, name='Loft', collection=None):
     return mesh(points,faces,name=name,collection=collection)
 
 
-def ellipsoid(radii, center=(0,0,0), segments=32, name='Ellipsoid', collection=None):
-    """Create unit-scale UV mesh Object at center with XYZ radii in BU. | eye=ellipsoid((12mm,11mm,12mm))"""
-    radii, center = _xyz(radii), _xyz(center)
+def ellipsoid(radii, center=(0,0,0), segments=32, name='Ellipsoid', collection=None, *, parent=None, rotation=(0,0,0), material=None, smooth=False):
+    """Create active unit-scale UV mesh with one radius or XYZ radii in BU. Center and Euler rotation are parent-local. Return Object. | wheel=ellipsoid((5cm,3cm,5cm),(0,0,5cm),smooth:True)"""
+    radii = _xyz((radii,)*3 if isinstance(radii,(float,int)) else radii)
+    target,place_object = _placement(parent,collection,center,rotation,material)
     if min(radii) <= 0 or type(segments) != int or segments < 3:
         raise ValueError('Expected positive radii and at least three segments')
-    obj = sphere(1,segments,collection)
+    obj = sphere(1,segments,target if parent is not None else collection)
     obj.name = name
-    obj.location = center
     obj.data.transform(_Matrix.Diagonal((*radii,1)))
     obj.data.update()
-    return obj
+    if smooth:
+        obj.data.polygons.foreach_set('use_smooth',[True]*len(obj.data.polygons))
+    return place_object(obj)
 
 
 # Category: spatial
@@ -3004,8 +3170,8 @@ def loftProfiles(sections, resolution=None, caps=True, name='Profiles', collecti
     return _ring_mesh(rings,caps,name,collection=collection)
 
 
-def revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution', collection=None):
-    """Lathe (radius,z) pairs about +Z from +X in radians. Use bottom-to-top order. Endpoints may lie on the axis. Full turns weld the seam, partial turns can cap both cuts. Return mesh Object. | vase=revolve([(0,0),(.3,0),(.4,.3),(.2,.6)],caps:False)"""
+def revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution', collection=None, *, parent=None, at=(0,0,0), rotation=(0,0,0), material=None, bevel=0, segments=3, smooth=False):
+    """Lathe (radius,z) pairs about +Z from +X in radians. Use bottom-to-top order. Endpoints may lie on the axis. Full turns weld the seam, partial turns can cap both cuts. Optional local placement, bevel and smooth sides with flat horizontal faces. Return mesh Object. | vase=revolve([(0,0),(.3,0),(.4,.3),(.2,.6)],caps:False)"""
     _count(resolution,3)
     rows = [(r,z) for r,z in profile]
     if not 0<angle<=_math.tau or len(rows)<2 or not all(
@@ -3021,7 +3187,13 @@ def revolve(profile, angle=_math.tau, resolution=32, caps=True, name='Revolution
             rings.insert(0,[(0,0,rows[0][1])])
         if rows[-1][0]:
             rings.append([(0,0,rows[-1][1])])
-    return _ring_mesh(rings,caps,name,partial=not full,collection=collection)
+    target,place_object = _placement(parent,collection,at,rotation,material,bevel,segments)
+    o = _ring_mesh(rings,caps,name,partial=not full,collection=target)
+    if smooth:
+        sides = (len(rings)-1)*resolution
+        for f in o.data.polygons:
+            f.use_smooth = f.index<sides and abs(f.normal.z)<.995
+    return place_object(o)
 
 # Category: paths
 def _frames(path, resolution, axis, twist):
@@ -4166,7 +4338,7 @@ def _component_ids():
         yield from getattr(_b.data,kind,())
 
 
-def _component_plan(entries, previous, targets, found, refresh=False):
+def _component_plan(entries, previous, targets, found, refresh=False, shared=()):
     # Follow prerequisites when a block is requested. Only a rebuild
     # invalidates consumers, including those whose dependencies changed.
     deps = {name:inputs for name,inputs,_,_ in entries}
@@ -4190,6 +4362,12 @@ def _component_plan(entries, previous, targets, found, refresh=False):
         if any(token not in found for token in old.get('ids',{})):
             reasons_for_build.append('missing data')
 
+    # A module can create Blender data once per execution. Rebuild its
+    # users together without imposing a dependency order on their bodies.
+    for first,*others in shared:
+        consumers[first].update(others)
+        for other in others:
+            consumers[other].add(first)
     pending = set(targets or deps)
     visited,dirty = set(),set()
     while pending:
@@ -4235,7 +4413,7 @@ def _replacement_ids(scene,previous,dirty,found):
     return remove
 
 
-def _rebuild(entries, options):
+def _rebuild(entries, options, shared=()):
     import json
     from time import perf_counter
     from uuid import uuid4
@@ -4251,7 +4429,7 @@ def _rebuild(entries, options):
     for item in _component_ids():
         if not item.library and _owned in item:
             found.setdefault(item[_owned],[]).append(item)
-    plan = _component_plan(entries,previous,targets,found,options.get('refresh'))
+    plan = _component_plan(entries,previous,targets,found,options.get('refresh'),shared)
     result = dict(built=[],kept=[],skipped=[])
     for name,decision in plan.items():
         result[decision['status']].append(name)
@@ -4290,6 +4468,30 @@ def _rebuild(entries, options):
     if options.get('explain'):
         result['diagnostics'] = plan
     return result
+
+
+def _module_loader(sources):
+    # One cache per execution, including live edits. Never install project
+    # modules in sys.modules or expose the caller's variables to a library.
+    import ast, sys, types
+    helpers = {k:v for k,v in vars(sys.modules['asdblend']).items() if not k.startswith('_')}
+    loaded = {}
+    def use(key):
+        if key not in loaded:
+            source = sources[key]
+            name,lines = source['name'],source['map']
+            module = types.ModuleType(name)
+            module.__dict__.update(helpers,__file__=name,__asdb_use=use)
+            tree = ast.parse(source['code'],name)
+            for node in ast.walk(tree):
+                for attr in ('lineno','end_lineno'):
+                    n = getattr(node,attr,None)
+                    if n:
+                        setattr(node,attr,lines[n-1])
+            exec(compile(tree,name,'exec'),vars(module))
+            loaded[key] = module
+        return loaded[key]
+    return use
 
 
 def _publish_helpers():

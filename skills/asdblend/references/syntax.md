@@ -11,6 +11,23 @@ One statement per line. Use `//` comments outside Python. Names refer to real Py
 
 A bare object block sets attributes, one per line. Assignment with a block builds a keyword call. Use `if x { print(x) } else { print(0) }` for branching.
 
+## Parameterize repeated parts
+
+Use default arguments and named overrides. Keep reusable design choices in a function. A list of pairs passed to `dict` works for material substitutions or sparse weights.
+
+```text
+fn shelf(root,z,width:90cm,depth:30cm) {
+    return box(width,depth,2cm,parent:root,at:(0,0,z),name:"Shelf",bevel:2mm)
+}
+rack=group("Rack")
+for level in range(4) { shelf(rack,level*35cm) }
+shelf(rack,140cm,width:1m)
+```
+
+## Local libraries
+
+See [reusable files and component ownership](modules.md) for a runnable example.
+
 ## Mix in Python
 
 ```text

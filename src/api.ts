@@ -1,6 +1,16 @@
 // Keep signatures and examples in the runtime. These search terms connect
 // common modeling tasks to helper names even when the words differ.
 const intent: Record<string, string> = {
+  preset: "reuse defaults partial function repeat settings style",
+  disk: "disc cylinder round base hub foot",
+  ellipsoid: "ball sphere oval wheel knob",
+  ring: "circular rim hoop pipe trim torus",
+  group: "empty local parent hierarchy furniture room collection",
+  part: "attach child parent local position rotation finish furniture",
+  box: "furniture panel cabinet desk drawer plank rounded corners shared mesh",
+  grainUV: "wood grain plank texture uv projection",
+  rod: "cylinder between points rail leg pole bar strut",
+  curve: "editable bezier spline tube pipe cable hose handle wire",
   assembly: "group product assembly hierarchy parts pivot",
   anchor: "attach point socket snap mount pivot",
   variant: "assembly duplicate copy material overrides linked hierarchy",
@@ -102,46 +112,66 @@ function terms(s: string) {
 
 export function api(
   source: string,
-  helperName?: string,
+  names: string | string[] = [],
   category?: string,
   search?: string,
 ) {
+  const requested = new Set(typeof names === "string" ? [names] : names);
   const marker = "# Category: ";
   const query = search?.trim().toLowerCase();
   const words = terms(query ?? "").filter(
     (t) =>
       !["a", "an", "to", "for", "the", "on", "with", "of", "how"].includes(t),
   );
+  function rank(
+    name: string,
+    signature: string,
+    details: string,
+    group: string,
+  ) {
+    if (!query) return 0;
+    const description = [signature, details, group].join(" ").toLowerCase();
+    const tags = new Set(terms(intent[name] ?? ""));
+    if (name.toLowerCase() === query) return 100;
+    if (description.includes(query)) return 50;
+    if (!words.length) return null;
+
+    // Every word must match. Each intent tag adds one ranking point.
+    const text = new Set(terms(description));
+    let score = 1;
+    for (const word of words) {
+      if (tags.has(word)) score++;
+      else if (!text.has(word)) return null;
+    }
+    return score;
+  }
+
   const entries = [];
-  helpers: for (const match of source.matchAll(
+  for (const match of source.matchAll(
     /^def (([a-zA-Z]\w*)\([^\n]*\)):\n    """([^\n]*?) \| (.*?)"""/gms,
   )) {
     const [, signature, name, details, example] = match;
     const header = source.lastIndexOf(marker, match.index);
     const start = header < 0 ? 0 : header + marker.length;
     const group = source.slice(start, source.indexOf("\n", start));
-    if ((helperName && name !== helperName) || (category && category !== group))
+    if (
+      (requested.size && !requested.has(name)) ||
+      (category && category !== group)
+    )
       continue;
-    let score = 0;
-    if (query) {
-      const description = [signature, details, group].join(" ").toLowerCase();
-      const tags = new Set(terms(intent[name] ?? ""));
-      if (name.toLowerCase() === query) score = 100;
-      else if (description.includes(query)) score = 50;
-      else {
-        if (!words.length) continue;
-        // Every word must match. Each intent tag adds one ranking point.
-        const text = new Set(terms(description));
-        score = 1;
-        for (const word of words) {
-          if (tags.has(word)) score++;
-          else if (!text.has(word)) continue helpers;
-        }
-      }
-    }
+    const score = rank(name, signature, details, group);
+    if (score === null) continue;
     entries.push({
       score,
       entry: { category: group, name, signature, details, example },
+    });
+  }
+  if (Array.isArray(names) && requested.size) {
+    const matches = new Map(entries.map(({ entry }) => [entry.name, entry]));
+    return [...requested].map((name) => {
+      const match = matches.get(name);
+      if (!match) throw Error("Unknown API " + name);
+      return match;
     });
   }
   return entries.sort((a, b) => b.score - a.score).map((e) => e.entry);

@@ -111,6 +111,25 @@ Open `studio/scene.blend` to explore the set. For a playable review, use [MP4 pr
 
 ## Examples
 
+### Build a set in plain .asdb
+
+The [studio](examples/studio.asdb) imports desks and chairs in separate [components](docs/language.md#components). Changing a chair rebuilds the seating while keeping the desks and lighting. In this checkout, list a library's functions without running it, then [build and revise the set](docs/production.md#reuse-asdb-files).
+
+```sh
+./dist/cli.js api examples/chair.asdb
+./dist/cli.js run examples/studio.asdb --threads 1 --output set.blend
+```
+
+[Swivel chairs](examples/chair.asdb) show how to reuse settings with `preset`, change the number of spokes and swap upholstery. Get several signatures in one call with `./dist/cli.js api preset disk ring ellipsoid`.
+
+[Two workstations](examples/office.asdb) use local coordinates, rounded tops, linked keycaps, editable handles and a complete second desk. [Learn how to build parts](docs/products.md#build-in-local-coordinates). Use this checkout for the new helpers. Check installed builds with `asdblend api group`.
+
+```text
+desk=group("Desk",at:(2m,0,0),rotation:(0,0,30deg))
+oak=material(#976644)
+box(160cm,80cm,6cm,parent:desk,name:"Top",at:(0,0,73cm),corner:6cm,bevel:8mm,material:oak)
+```
+
 ### Rig a character and check the silhouette
 
 ![Finch, a station courier rendered from four cameras](docs/courier.png)
@@ -131,7 +150,7 @@ Open `studio/scene.blend` to explore the set. For a playable review, use [MP4 pr
 
 ## How much code does it save?
 
-Across [32 paired examples](docs/benchmarks.md), asdblend used **901 source tokens** against **2,454** for direct Blender Python. The shared runtime and skill instructions cost extra. Small edits can be cheaper in Python.
+Across [34 paired examples](docs/benchmarks.md), asdblend used **1,026 source tokens** against **2,739** for direct Blender Python. The shared runtime and skill instructions cost extra. Small edits can be cheaper in Python.
 
 On [a production outro](docs/outro-benchmark.md), four edits dropped from 325 source tokens in 0.5 to 73 in 0.8. The rebuilt camera matched all 541 frame and half-frame samples. Five 54×96 test renders matched pixel for pixel with the original geometry and lighting. These measurements cover script length and output accuracy. [Agent time and retries](docs/agent-benchmark.md) need separate trials.
 

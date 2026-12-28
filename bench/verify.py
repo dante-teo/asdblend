@@ -60,3 +60,33 @@ for case in json.load(open('cases.json')):
         assert outputs[0][0]!=outputs[0][1] and len(set(outputs[0][0]))>10
     times.append(row)
 json.dump(times,open('results.json','w'))
+
+def model_probe(root):
+    def xyz(point):
+        return tuple(round(x, 6) for x in point)
+    def geometry(obj):
+        if obj.type == 'MESH':
+            # Blender's UV sphere operator can reorder polygons and rotate their
+            # first loop. Preserve coordinates, connectivity and winding.
+            coords = [xyz(v.co) for v in obj.data.vertices]
+            def polygon(face):
+                points = tuple(coords[i] for i in face.vertices)
+                return min(points[i:]+points[:i] for i in range(len(points))), face.use_smooth
+            return sorted(coords), sorted(map(polygon,obj.data.polygons))
+        path = obj.data.splines[0]
+        return (path.use_cyclic_u, obj.data.bevel_depth, [xyz(p.co) for p in path.points])
+    assert root.children
+    return {o.name: (o.type, o.parent.name, xyz(o.location), xyz(o.rotation_euler), xyz(o.scale),
+                     o.active_material.name, [(m.type, m.width, m.segments) for m in o.modifiers],
+                     geometry(o)) for o in root.children_recursive}
+
+
+if os.path.exists('modeling.json'):
+    for case in json.load(open('modeling.json')):
+        results = []
+        for style in ('before', 'after'):
+            bpy.ops.wm.read_factory_settings(use_empty=False)
+            env = {}
+            exec(case[style], env)
+            results.append(model_probe(env['g']))
+        assert results[0] == results[1], case['name']

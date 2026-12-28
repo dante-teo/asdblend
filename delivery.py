@@ -77,7 +77,7 @@ def _build_bundle(job,build):
             imports = build(stage,capture)
             files = _bundle_inputs(root,[
                 ('entry',{entry:job['entryHash']}),('base',base),('asset',captured),
-                ('module',imports),('include',includes),
+                ('module',imports),('module',job.get('dependencies',{})),('include',includes),
             ])
             packed = packAssets()
             scene = _b.context.scene

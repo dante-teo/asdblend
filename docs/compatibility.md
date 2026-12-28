@@ -2,6 +2,8 @@
 
 macOS arm64, Node 26.14.0, pnpm 11.28.13, Python 3.15.3 and Blender 5.3.1. Use PYTHON and BLENDER environment variables to override paths. Node package targets 22+. Other versions and platforms remain unverified. Target Python syntax shared by the build interpreter and Blender. Host Python is required for check and compile. No third-party runtime packages are needed for the shipped examples.
 
+The [local modeling helpers](products.md#build-in-local-coordinates) require this development checkout. Check `./dist/cli.js api group` before running the workstation example.
+
 ## Choose a version
 
 Run `asdblend --version` and `asdblend doctor`. When working from source, run `pnpm build` and use `./dist/cli.js` for every command in the same session. A global installation can point to an older build.
@@ -15,16 +17,21 @@ Run `asdblend --version` and `asdblend doctor`. When working from source, run `p
 
 ## Verification results
 
-The 0.8.0 checkout passed the following checks on the environment above. [Reproduce the verification](#reproduce-the-verification) from the repository root.
+The development checkout reports 0.8.0. The latest local checks used the environment above. [Reproduce the verification](#reproduce-the-verification) from the repository root.
 
 | Check | Observed result |
 | --- | --- |
-| `pnpm test` | 79 passed, zero skipped. Includes the README and skill recipes in fresh Blender scenes. |
-| [Paired scripts](benchmarks.md) | 32 matching probes in one Blender process. |
+| `pnpm test` | 91 passed, zero skipped. Includes the README and skill recipes in fresh Blender scenes. |
+| [Paired scripts](benchmarks.md) | 34 Python and DSL comparisons plus 3 [local modeling comparisons](benchmarks.md#local-modeling) matched. |
+| `sh tests/install.sh` | Verified the packaged CLI and installed Codex skill, ran the two-file shelf example, checked board dimensions and rendered a preview. |
+
+Earlier benchmark runs have separate reports and fixtures.
+
+| Benchmark | Recorded result |
+| --- | --- |
 | [Character revisions](character-benchmark.md) | 30 scripted edits completed across the current and 0.3.0 runtimes. |
 | [Portrait workflow](workflow-benchmark.md) | Three rounds per implementation. The worst mean absolute frame error for 0.8.0 was 0.0000017 against a limit of 0.001. |
 | [Production outro](outro-benchmark.md) · optional local fixture | 118 existing helper signatures preserved. Camera values matched at 541 times and five 54×96 renders matched pixel for pixel. All 271 frames were reused on resume and 213 AAC packets matched. |
-| `sh tests/install.sh` | Ran the packaged CLI outside the checkout and verified the installed Codex skill and all its Markdown references against the archive and source. |
 
 The production fixture stays private. The [studio walkthrough](reliability.md#reproduce-the-studio-example) exercises packaging, shot checks and delivery using only files in the checkout. For model usage and retries, see [live agent trials](agent-benchmark.md).
 
@@ -33,6 +40,8 @@ The production fixture stays private. The [studio walkthrough](reliability.md#re
 The [animation checks](../tests/reliability.mjs) cover evaluated triangle clearance, shadow-only blockers, camera clipping, optical depth, sampled motion, holds and packed sequencer strips. The [delivery checks](../tests/delivery.mjs) observe Cycles samples during rendering, move and rebuild a bundle, check changed files, reject damaged frames and verify joins. Audio tests with FFmpeg and ffprobe check subrange timing, padding and exact AAC packet preservation. See [delivery limits](reliability.md) and the optional [retained-scene benchmark](outro-benchmark.md).
 
 ## Set construction coverage
+
+The [library tests](../tests/modules.mjs) check that a consumer edit preserves shared material identity and that a symlinked entry finds the same library before and after bundling. The [furniture tests](../tests/furniture.mjs) check local XYZ placement from quaternion, axis-angle and ZYX rotation modes.
 
 The [product tests](../tests/products.mjs) check rotated grids and placement rays, remapped Shrinkwrap targets, independent material overrides, native text and SVG curves, animated shader inputs and wrapped UVs. The [example](products.md) is built and reopened with its native components and rendered at three points on the timeline at low resolution. The bundled Blender SVG importer is needed to run this example. The real asset benchmark is optional and kept separate from package installation.
 
@@ -101,7 +110,8 @@ The CLI forwards the signal to Blender and sends SIGKILL if Blender is still run
 | Key editing reports a shared action | Check whether the object and its data share an action. See [scoped animation edits](workflows.md#scoped-animation-edits). |
 | Doctor cannot find an executable | Set `PYTHON` and `BLENDER` to executable paths. For a single run, pass `--blender PATH`. |
 | Check passes but Blender fails | Check compiles without running imports or accessing the scene. Run with `--keep debug.py` and compare the traceback with the reported source line. Use a fresh debug path even after a failed run. |
-| A sibling module imports only with the CLI | Run adds the source directory to Python's search path. For direct Blender execution, add the trusted module directory in a standalone `py` block. |
+| A targeted edit rebuilds more components than expected | Run `exec entry.asdb --component seats --explain --json` in the active session. Check for shared or nested `use` statements and imports above the component blocks. See [component rebuilds](language.md#components). |
+| A sibling Python module imports only with the CLI | Run adds the source directory to Python's search path. For direct Blender execution, add the trusted module directory in a standalone `py` block. |
 | An add-on is missing | Run starts Blender with factory settings. If the script needs your configured add-ons, compile it and invoke Blender directly without `--factory-startup`. |
 | A group lookup raises `KeyError` | Inspect `o.vertex_groups.keys()` in Python. Check spelling, including side suffixes, and reacquire objects after `load`. |
 | An output already exists | Choose a new path. A dangling symlink also occupies a name. See [render destinations](api.md#render-destinations). |

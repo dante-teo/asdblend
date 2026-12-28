@@ -6,7 +6,7 @@ Check `asdblend --help` for `--scene-settings` and `asdblend api hairCurves` fir
 
 A mixed program exposes `import asdblend as ab` to Python modules. Call `ab.grid(..., collection=group, reverse=True)` with Python syntax. For a reversed quad the last original corner becomes first, including across the seam. `--no-lib` and pure Python builds omit the library.
 
-Watch tracks transitive local Python imports, retaining previous dependencies through failed and partial builds. Use `--import-root DIR` to include an enclosing project directory or `--no-imports` for entry-only watching. Watch and reload isolate same-named project modules across edits. Read `imports` and `changedImports` on watch events. `exec edit.asdb --reload` refreshes local modules and snapshots before editing. Recreate the worker after changing external packages or registered handlers. Prefer a fresh source copy when experimenting.
+Watch tracks transitive local Python imports, retaining previous dependencies through failed and partial builds. Use `--import-root DIR` to include an enclosing project directory or `--no-imports` to skip Python imports. Explicit .asdb modules are still watched. Watch and reload isolate same-named project modules across edits. Read `imports` and `changedImports` on watch events. `exec edit.asdb --reload` refreshes local modules and snapshots before editing. Recreate the worker after changing external packages or registered handlers. Prefer a fresh source copy when experimenting.
 
 ```text
 subject=lookup("Cube")

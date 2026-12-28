@@ -69,6 +69,16 @@ py { assert len(result.data.splines[0].points)==3 and saved==42 and clip=="local
 
 test("search by modeling intent and execute every new API example in Blender", () => {
   for (const [q, expected] of [
+    ["reuse defaults", "preset"],
+    ["cylinder hub", "disk"],
+    ["ball", "ellipsoid"],
+    ["circular rim", "ring"],
+    ["wood grain", "grainUV"],
+    ["editable cable", "curve"],
+    ["cylinder between points", "rod"],
+    ["rounded drawer", "box"],
+    ["local hierarchy", "group"],
+    ["attach local child", "part"],
     ["tapered hair locks", "sweep"],
     ["clothing following body", "offsetSurface"],
     ["repeat objects along curve", "alongPath"],
@@ -106,7 +116,7 @@ test("search by modeling intent and execute every new API example in Blender", (
     readFileSync("examples/seal.svg"),
   );
   const names =
-    "mix clamp remap smoothstep profile spline pathPoints tangentAt loftSurface normalAt offsetAt offsetSurface surfacePatch polygon ellipse roundedRect extrude bridge loftProfiles revolve sweep tube ribbon duplicate instances radialArray alongPath armature bone mirrorBones attach bind transferWeights pose ik clip track bakeTrack play blendClips colorRamp gradient fresnel toon outline rimLight grid keys clearKeys sampleTimeline checkTimeline checkContact checkFraming checkCamera hairCurves renderBatch cameraPath bakeCamera composeCamera animate beat retime stagger settle assembly anchor variant place arrange material microSurface mapping layer animateInput text imagePlane decal svg checkClearance checkVisibility checkOcclusion checkHold checkMotion checkScreenMotion checkFocus sound packAssets".split(
+    "preset disk ellipsoid ring group part box grainUV rod curve mix clamp remap smoothstep profile spline pathPoints tangentAt loftSurface normalAt offsetAt offsetSurface surfacePatch polygon ellipse roundedRect extrude bridge loftProfiles revolve sweep tube ribbon duplicate instances radialArray alongPath armature bone mirrorBones attach bind transferWeights pose ik clip track bakeTrack play blendClips colorRamp gradient fresnel toon outline rimLight grid keys clearKeys sampleTimeline checkTimeline checkContact checkFraming checkCamera hairCurves renderBatch cameraPath bakeCamera composeCamera animate beat retime stagger settle assembly anchor variant place arrange material microSurface mapping layer animateInput text imagePlane decal svg checkClearance checkVisibility checkOcclusion checkHold checkMotion checkScreenMotion checkFocus sound packAssets".split(
       " ",
     );
   const api = json("api");

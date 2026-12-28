@@ -23,16 +23,10 @@ Inspect the bevel in the saved project and check the highlight along the edges i
 
 ```text
 o=lookup("Cube")
-py {
-    def above_center(v):
-        return v.co.z > 0
-}
+fn above_center(v) { return v.co.z > 0 }
 region(o,"top",above_center)
 lift=displace(o@top,2cm,key:"Lift")
-py {
-    assert lift.value == 1
-    assert len(o.vertex_groups) >= 1
-}
+lift.value=1
 ```
 
 Run `asdblend inspect candidate.blend --object Cube --fields bounds,keys --json`. Toggle Lift between 0 and 1 in Blender. The selected vertices move along local normals.

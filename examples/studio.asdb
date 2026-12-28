@@ -1,0 +1,23 @@
+lookup("Cube").hide_render=True
+lookup("Cube").hide_viewport=True
+// Each component owns the materials and objects made by its library.
+component desks {
+    use "office.asdb" as kit
+    for x in [-95cm,95cm] {
+        desk=kit.workstation(1.6m,80cm)
+        desk.location.x=x
+    }
+}
+component seats {
+    use "chair.asdb" as kit
+    for x in [-95cm,95cm] {
+        seat=kit.chair(kit.leather,tilt:-12deg)
+        seat.location=(x,-85cm,0)
+        seat.rotation_euler.z=160deg
+    }
+}
+component stage {
+    box(8m,8m,8cm,name:"Floor",at:(0,0,-4cm),material:material(#e7d6b7))
+    light((-2,-2,4),300,type:"AREA",size:3,target:(0,0,70cm))
+    camera((3.1,-5.4,3.5),target:(0,-30cm,65cm),lens:48)
+}
