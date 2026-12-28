@@ -122,7 +122,7 @@ The [studio](examples/studio.asdb) imports desks and chairs in separate [compone
 
 [Swivel chairs](examples/chair.asdb) show how to reuse settings with `preset`, change the number of spokes and swap upholstery. Get several signatures in one call with `./dist/cli.js api preset disk ring ellipsoid`.
 
-[Two workstations](examples/office.asdb) use local coordinates, rounded tops, linked keycaps, editable handles and a complete second desk. [Learn how to build parts](docs/products.md#build-in-local-coordinates). Use this checkout for the new helpers. Check installed builds with `asdblend api group`.
+[Two workstations](examples/office.asdb) use local coordinates, rounded tops, linked keycaps, editable handles and a complete second desk. [Learn how to build parts](docs/products.md#build-in-local-coordinates). Use asdblend 0.9.0 or later for these helpers and local libraries. Check installed builds with `asdblend api group`.
 
 ```text
 desk=group("Desk",at:(2m,0,0),rotation:(0,0,30deg))

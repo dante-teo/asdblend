@@ -6,7 +6,7 @@ The [compass example](../examples/workshop.asdb) uses one set of objects in two 
 
 ## Reuse .asdb files
 
-In this checkout, [studio.asdb](../examples/studio.asdb) uses [office.asdb](../examples/office.asdb) and [chair.asdb](../examples/chair.asdb) directly. Each also runs as a standalone design. Inspect public top-level `fn` signatures without executing the library, then run the composition.
+With asdblend 0.9.0 or later, [studio.asdb](../examples/studio.asdb) uses [office.asdb](../examples/office.asdb) and [chair.asdb](../examples/chair.asdb) directly. Each also runs as a standalone design. Inspect public top-level `fn` signatures without executing the library, then run the composition.
 
 ```sh
 ./dist/cli.js api examples/chair.asdb --json

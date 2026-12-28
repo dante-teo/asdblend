@@ -2,8 +2,6 @@
 
 macOS arm64, Node 26.14.0, pnpm 11.28.13, Python 3.15.3 and Blender 5.3.1. Use PYTHON and BLENDER environment variables to override paths. Node package targets 22+. Other versions and platforms remain unverified. Target Python syntax shared by the build interpreter and Blender. Host Python is required for check and compile. No third-party runtime packages are needed for the shipped examples.
 
-The [local modeling helpers](products.md#build-in-local-coordinates) require this development checkout. Check `./dist/cli.js api group` before running the workstation example.
-
 ## Choose a version
 
 Run `asdblend --version` and `asdblend doctor`. When working from source, run `pnpm build` and use `./dist/cli.js` for every command in the same session. A global installation can point to an older build.
@@ -14,10 +12,11 @@ Run `asdblend --version` and `asdblend doctor`. When working from source, run `p
 | 0.6 | [Direct cameras and preview motion](cinema.md) | MP4 needs FFmpeg with libx264. A sequencer mix also needs an AAC encoder. |
 | 0.7 | [Build product sets and editable artwork](products.md) | The vanity example uses Blender’s SVG curve importer. |
 | 0.8 | [Check a shot, bundle a project and hand off frames](reliability.md) | JSON handoff works without FFmpeg. Copying approved AAC into an MP4 also requires ffprobe. |
+| 0.9 | [Build in local coordinates](products.md#build-in-local-coordinates) and [reuse .asdb libraries](production.md#reuse-asdb-files) | Check `asdblend api group` and keep imported libraries inside the entry directory. |
 
 ## Verification results
 
-The development checkout reports 0.8.0. The latest local checks used the environment above. [Reproduce the verification](#reproduce-the-verification) from the repository root.
+Local checks for 0.9.0 used the environment above. [Reproduce the verification](#reproduce-the-verification) from the repository root.
 
 | Check | Observed result |
 | --- | --- |

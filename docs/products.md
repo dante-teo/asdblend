@@ -2,7 +2,7 @@
 
 ## Build in local coordinates
 
-Run [the complete workstation example](../examples/office.asdb) with this checkout. The script uses only .asdb and the factory scene.
+Run [the complete workstation example](../examples/office.asdb) with asdblend 0.9.0 or later. The script uses only .asdb and the factory scene.
 
 ```sh
 ./dist/cli.js run examples/office.asdb --threads 1 --output office.blend
