@@ -92,6 +92,8 @@ Try this after the copper example.
 
 > Use $asdblend to inspect copper.blend. Make a brushed silver version, keep the camera and lighting fixed, and show me both renders side by side. Save the new scene as silver.blend and keep the original intact.
 
+[Profile a saved scene](docs/profile.md) with `asdblend profile office.blend`. Add `--benchmark hair` to measure native hair density changes against a full-density render.
+
 For repeated edits, [keep Blender running](docs/live.md), checkpoint the scene and compare revisions before saving. Discover helpers with `asdblend api --search "camera path"` and inspect the exact signature with `asdblend api cameraPath`.
 
 **Work on trusted files.** Scripts and imports have Blender Python’s access to your machine. Use fresh output paths and save a copy before stopping a session. Temporary checkpoints disappear on stop.

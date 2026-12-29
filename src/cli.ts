@@ -32,6 +32,7 @@ exec source.asdb|- [--component name] [--explain] [--atomic] [--no-lib] [--start
 watch source.asdb [--start [--input base.blend]] [--component name] [--explain] [--stop]
   [--import-root DIR | --no-imports] (default: track local Python imports next to the entry)
   [--preview new.png --views names --size N|WxH] (atomic edits, numbered previews, Ctrl-C to end)
+profile file.blend [--scene name] [--frame N] [--benchmark hair [--output new.png]] [--json]
 inspect [file.blend] [--scene name] [--find glob] [--object name | --camera] [--frame N] [--fields a,b]
   [--changed] [--shared] [--at x,y] [--region x,y,w,h] [--dependents name] [--landmarks names] [--components]
 preview [file.blend] [--object name | --region x,y,w,h] [--padding 10%] [--views names] [--columns N]
@@ -195,6 +196,7 @@ async function main() {
       movie: bool,
       audio: bool,
       profile: str,
+      benchmark: str,
       component: str,
       explain: bool,
       atomic: bool,
@@ -365,6 +367,17 @@ async function main() {
       v.sound = resolve(v.sound);
     }
     return printReport(blender, undefined, cmd, { ...v, batch: resolve(file) });
+  }
+  if (cmd === "profile") {
+    allowed(v, "scene", "frame", "benchmark", "blender", "output");
+    if (!file || extra.length) throw Error(help);
+    if (v.benchmark && v.benchmark !== "hair")
+      throw Error("Expected --benchmark hair");
+    if (v.output) {
+      if (!v.benchmark) throw Error("--output requires --benchmark hair");
+      v.output = destination(v.output, ".png");
+    }
+    return printReport(blender, project(file), cmd, v);
   }
   if (cmd === "render") {
     allowed(

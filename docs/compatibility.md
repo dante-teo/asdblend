@@ -14,6 +14,8 @@ Run `asdblend --version` and `asdblend doctor`. When working from source, run `p
 | 0.8 | [Check a shot, bundle a project and hand off frames](reliability.md) | JSON handoff works without FFmpeg. Copying approved AAC into an MP4 also requires ffprobe. |
 | 0.9 | [Build in local coordinates](products.md#build-in-local-coordinates) and [reuse .asdb libraries](production.md#reuse-asdb-files) | Check `asdblend api group` and keep imported libraries inside the entry directory. |
 
+The [scene profiler](profile.md) is available in this checkout. Check for `profile file.blend` in `asdblend --help` before using it with an installed release.
+
 ## Verification results
 
 Local checks for 0.9.0 used the environment above. [Reproduce the verification](#reproduce-the-verification) from the repository root.
@@ -23,6 +25,8 @@ Local checks for 0.9.0 used the environment above. [Reproduce the verification](
 | `pnpm test` | 91 passed, zero skipped. Includes the README and skill recipes in fresh Blender scenes. |
 | [Paired scripts](benchmarks.md) | 34 Python and DSL comparisons plus 3 [local modeling comparisons](benchmarks.md#local-modeling) matched. |
 | `sh tests/install.sh` | Verified the packaged CLI and installed Codex skill, ran the two-file shelf example, checked board dimensions and rendered a preview. |
+
+The checkout with profiling passed **95 tests with zero skipped**. The four [profiler tests](../tests/profile.mjs) cover source preservation and shared hair, static mesh exclusions, benchmark eligibility and restoration of view-layer sample settings. The paired benchmarks and isolated installation checks also passed. To rerun just the profiler checks from the repository root, use `pnpm build && node --test --test-concurrency=1 tests/profile.mjs`.
 
 Earlier benchmark runs have separate reports and fixtures.
 

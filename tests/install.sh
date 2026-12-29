@@ -21,6 +21,8 @@ python3 -I pure.py
 "$cli" check "$package/examples/study.asdb"
 printf 'o=sphere()\npy { assert len(o.data.vertices) == 482 }\n' > demo.asdb
 "$cli" run demo.asdb --threads 1 --output demo.blend
+"$cli" profile demo.blend --json | grep -q '"hairFibers":0'
+"$cli" api staticMeshes mobility | grep -q '^staticMeshes('
 "$cli" inspect demo.blend --object Sphere --json | grep -q '"bounds"'
 "$cli" exec "$package/examples/portrait.asdb" --start --preview tiny.png --size 32x32 --output live.blend --stop --json | grep -q '"built"'
 test -s tiny.png

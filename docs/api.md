@@ -201,6 +201,22 @@ Return active scene Objects matching case-insensitive glob, optional exact type,
 lights=find(type:"LIGHT")
 ```
 
+## mobility(obj, role=None)
+
+Set an Object's STATIC, MOVABLE or DYNAMIC tag and return its effective role. Omit role to read. Dynamic or movable ancestors override static. Untagged defaults to UNCLASSIFIED.
+
+```text
+mobility(lookup("Notebook"),"MOVABLE")
+```
+
+## staticMeshes()
+
+List active scene mesh Objects explicitly tagged STATIC themselves, excluding movable or dynamic branches, hide_render objects and common motion sources. No selection, join or bake.
+
+```text
+walls=staticMeshes()
+```
+
 ## children(obj, recursive=False)
 
 Return direct or recursive child Objects as a list.

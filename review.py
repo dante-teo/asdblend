@@ -436,3 +436,65 @@ def _render_job(options):
                        depth=int(options.get('depth',16)),fps=int(options['fps']) if 'fps' in options else None,
                        resume=options.get('resume',False),repair=options.get('repair',False),
                        progress=None if options.get('json') else progress,overrides=overrides)
+
+
+@contextmanager
+def _hair_density(targets,density):
+    """Keep shared grooms shared and restore originals even if a render fails."""
+    copies = {}
+    try:
+        if density!=100:
+            stride = 100//density
+            for o,data in targets:
+                if data not in copies:
+                    reduced = copies[data] = data.copy()
+                    reduced.remove_curves(indices=[i for i in range(len(data.curves)) if i%stride])
+                o.data = copies[data]
+        yield
+    finally:
+        for o,data in targets:
+            if o.data!=data:
+                o.data = data
+        for reduced in copies.values():
+            _b.data.hair_curves.remove(reduced)
+
+
+def _hair_benchmark(scene,targets,output):
+    """One-shot only. Change native curve data on disposable copies between renders."""
+    import numpy as np
+    from time import perf_counter
+    if not targets:
+        raise ValueError('Expected editable native hair with at least four fibers')
+    cam = scene.camera
+    if not cam:
+        raise ValueError('Hair benchmark requires a scene camera')
+    size = _dimensions(scene,'128')
+    tiles = []
+    rows = {d:dict(density=d,runs=[]) for d in (100,50,25)}
+    with TemporaryDirectory() as folder, _settings(scene.cycles,use_layer_samples='IGNORE'):
+        path = Path(folder)/'frame.png'
+        def sample():
+            start = perf_counter()
+            _render_still(scene,cam,size,(0,0,*size),path,1,native=False)
+            return perf_counter()-start
+        sample()  # warm up Cycles
+        for density in (*rows,*reversed(rows)):
+            with _hair_density(targets,density):
+                row = rows[density]
+                row['fibers'] = sum(len(o.data.curves) for o,_ in targets)
+                row['runs'].append(sample())
+                if len(row['runs'])==1:
+                    pixels = _read_pixels(path)
+                    tiles.append(pixels)
+                    row['mae'] = float(np.abs(pixels-tiles[0]).mean())
+        if output:
+            sheet = Path(folder)/'density.png'
+            _write_pixels(sheet,_sheet(tiles,3))
+            with open(output,'xb') as dest:
+                dest.write(sheet.read_bytes())
+    for row in rows.values():
+        row['seconds'] = sum(row['runs'])/len(row['runs'])
+    for row in rows.values():
+        row['savedPercent'] = 100*(1-row['seconds']/rows[100]['seconds'])
+    return dict(camera=cam.name,size=size,engine='CYCLES',device='CPU',samples=1,
+                objects=[o.name for o,_ in targets],output=output,results=list(rows.values()))

@@ -306,6 +306,12 @@ def report(command,options,state):
         bpy.context.window.scene = bpy.data.scenes[options['scene']]
     if 'frame' in options:
         runtime['_set_time'](bpy.context.scene,runtime['_frame_list'](options['frame'])[0])
+    if command=='profile':
+        data = runtime['_scene_profile'](options)
+        if options.get('json'):
+            return data
+        print(runtime['_profile_text'](data))
+        return {}
     return runtime['_report'](options,state.get('changed',{}))
 
 
@@ -477,7 +483,7 @@ def command(job, state):
         return runtime['_handoff'](opt)
     if cmd=='render':
         return runtime['_render_job'](opt)
-    if cmd in ('inspect','doctor','preview','compare'):
+    if cmd in ('inspect','doctor','preview','compare','profile'):
         return report(cmd,opt,state)
     raise ValueError('Unknown command '+cmd)
 

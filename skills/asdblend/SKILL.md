@@ -10,6 +10,8 @@ Use the project's CLI. In the asdblend checkout run `pnpm install --frozen-lockf
 - **Existing source** — Find the entry and relevant modules. If help lists `api library.asdb`, run `asdblend api parts.asdb --json` for public functions, defaults and line numbers. Read the implementation you need to change. Reuse the rest with `use "parts.asdb" as kit`.
 - **New set** — Start in .asdb. Use [local coordinates and reusable parts](references/products.md) for furniture, buildings and props. For larger sets follow the [two-file example](references/modules.md). For a small edit see [single-file examples](references/examples.md).
 - **Existing .blend** — Inspect actual names with `asdblend inspect base.blend --find "*name*" --json`. Check [shared data](references/api.md) before changing meshes or materials. Preserve the original.
+- **Slow renders** — If available, use `asdblend profile base.blend --json` for base mesh and native hair counts. With a scene camera and editable hair, add `--scene name --frame N --benchmark hair` for a tiny Cycles timing and image comparison. Verify promising changes on matched production frames. Similar names and large images are review hints.
+- **Static baking** — Tag individual fixed meshes with `mobility(obj,"STATIC")` and protect prop or animated roots with MOVABLE or DYNAMIC. Review `staticMeshes()` and `blockedStatic` (including Wave and Build modifiers). Bake on copies. Never infer static intent from a lack of keys.
 - **Repeated revisions** — Use [watch or a live session](references/live.md). Checkpoint before editing. Save a new file before stopping a session you started.
 
 ## Before writing Python

@@ -75,6 +75,8 @@ Start with the summary. Use `--find` with a quoted, case-insensitive glob, then 
 
 Inspection runs single-threaded Blender with factory settings and automatic Python execution disabled. It never saves the project. Add-ons and scripted drivers may evaluate differently.
 
+For a scene-wide breakdown, [profile the saved project](profile.md). Use `profile` to rank meshes and native hair by size, then `inspect --object` to check the parent, materials and shared data before editing a specific object.
+
 ## Measurements
 
 `bbox` scans converted vertices in the viewport dependency graph, at the current frame. The cost grows with vertex count. Its center is halfway between opposite corners. Object origins can be arbitrarily far away. Local coordinates use the root object's axes, including for recursive queries. Original geometry excludes modifiers. Children include hidden objects. Instances and unsupported geometry need custom Python. Transform helpers assume ordinary unconstrained object parenting without shear, drivers or delta transforms. Set the frame first, then measure. Use Python for bone parenting or special rigs.

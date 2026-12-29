@@ -706,6 +706,44 @@ def find(pattern='*', type=None, collection=None, visible=None):
             and (visible is None or o.visible_get() == visible)]
 
 
+def mobility(obj, role=None):
+    """Set an Object's STATIC, MOVABLE or DYNAMIC tag and return its effective role. Omit role to read. Dynamic or movable ancestors override static. Untagged defaults to UNCLASSIFIED. | mobility(lookup("Notebook"),"MOVABLE")"""
+    key = 'asdblend_mobility'
+    if role is not None:
+        if role not in ('STATIC','MOVABLE','DYNAMIC'):
+            raise ValueError('Expected STATIC, MOVABLE or DYNAMIC')
+        obj[key] = role
+    target = obj
+    result = 'UNCLASSIFIED'
+    while obj is not None:
+        tag = obj.get(key)
+        if tag == 'DYNAMIC':
+            return tag
+        if tag == 'MOVABLE' or (tag == 'STATIC' and obj == target):
+            result = tag
+        obj = obj.parent
+    return result
+
+
+def _motion_source(obj):
+    while obj is not None:
+        for owner in (obj,obj.data,getattr(obj.data,'shape_keys',None)):
+            ad = getattr(owner,'animation_data',None)
+            if ad and (ad.action or ad.drivers or ad.nla_tracks):
+                return obj.name
+        if obj.constraints or obj.rigid_body or any(
+                m.type in ('ARMATURE','NODES','CLOTH','SOFT_BODY','FLUID','MESH_CACHE',
+                           'MESH_SEQUENCE_CACHE','WAVE','BUILD') for m in obj.modifiers):
+            return obj.name
+        obj = obj.parent
+
+
+def staticMeshes():
+    """List active scene mesh Objects explicitly tagged STATIC themselves, excluding movable or dynamic branches, hide_render objects and common motion sources. No selection, join or bake. | walls=staticMeshes()"""
+    return [o for o in _b.context.scene.objects if o.type=='MESH' and not o.hide_render
+            and mobility(o)=='STATIC' and _motion_source(o) is None]
+
+
 def children(obj, recursive=False):
     """Return direct or recursive child Objects as a list. | parts=children(lookup("Cube"),recursive:True)"""
     return list(obj.children_recursive if recursive else obj.children)
